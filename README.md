@@ -190,6 +190,33 @@ Tests cover manifest/path validation, limits, room expiry, approval, mode mismat
 
 ## Troubleshooting
 
+### Direct server IP keeps loading
+
+The default Docker mapping listens only on `127.0.0.1` for use behind Caddy. To check the website directly through a server IP, set these values in `.env` **on that server**, replacing `SERVER_IP`:
+
+```dotenv
+PORT=3001
+HOSTNAME=0.0.0.0
+BIND_ADDRESS=0.0.0.0
+APP_ORIGIN=http://SERVER_IP:3001
+TRUST_PROXY=false
+```
+
+Recreate the app using the base Compose file (the production override assumes a domain and Caddy):
+
+```bash
+sudo docker compose -f compose.yaml up --build -d --force-recreate app
+sudo docker compose -f compose.yaml ps
+sudo docker compose -f compose.yaml logs --tail=60 app
+curl http://127.0.0.1:3001/api/health
+```
+
+If the local health check works but `http://SERVER_IP:3001/api/health` times out from another device, check the VPS provider's inbound firewall/security-group rules and the OS firewall. Permit inbound TCP 3001 for this direct-access setup. If using an active UFW firewall, `sudo ufw allow 3001/tcp` adds the rule. If the local health check fails, inspect app logs and confirm something is listening with `sudo ss -ltnp 'sport = :3001'`.
+
+For Node without Docker, stop the previous copy in its terminal and run `npm start` in the project directory after building with `npm run build`. Do not start a second copy on an occupied port. Uploading or editing files on your own computer does not restart the remote server.
+
+Direct HTTP access lets you verify that the page and backend are reachable. File transfers and camera scanning still require a trusted HTTPS context, except on localhost. When switching to the HTTPS/Caddy deployment, restore `BIND_ADDRESS=127.0.0.1` and configure the public HTTPS origin.
+
 | Symptom | What to check |
 | --- | --- |
 | Camera blocked / cryptography unavailable | Use HTTPS with a trusted certificate, or localhost; allow camera permission. Enter the code if camera is unavailable. |
