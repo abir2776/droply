@@ -27,11 +27,11 @@ docker compose up --build -d
 docker compose logs -f app
 ```
 
-Open **http://localhost:3000**. Use two tabs/windows to test Receive and Send. `localhost` points to each device itself: a QR generated there is for local testing, not another phone.
+Open **http://localhost:3001**. Use two tabs/windows to test Receive and Send. `localhost` points to each device itself: a QR generated there is for local testing, not another phone.
 
 ```bash
 docker compose ps
-curl http://localhost:3000/api/health
+curl http://localhost:3001/api/health
 docker compose down
 ```
 
@@ -75,7 +75,7 @@ Install Docker Engine and Compose using the [official guide for your OS](https:/
 | TCP + UDP 3478 | TURN client connections when enabling the TURN profile |
 | UDP 49160–49200 | TURN relay allocations when enabling the TURN profile |
 
-Apply equivalent rules in your OS firewall. Do not expose port 3000 publicly. Docker-published ports may bypass UFW rules; use your provider firewall as well.
+Apply equivalent rules in your OS firewall. Do not expose port 3001 publicly. Docker-published ports may bypass UFW rules; use your provider firewall as well.
 
 ### 2. Set DNS
 
