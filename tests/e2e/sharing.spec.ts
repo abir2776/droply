@@ -1,6 +1,7 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import JSZip from 'jszip';
 import { BarcodeFormat, BinaryBitmap, DecodeHintType, HybridBinarizer, MultiFormatReader, RGBLuminanceSource } from '@zxing/library';
 
 async function openCounter(browser: Browser) {
@@ -31,7 +32,7 @@ async function upload(customer: Page, png: Buffer, allowEdit = false) {
   return JSON.parse((await customer.evaluate(() => sessionStorage.getItem('droply-job')))!);
 }
 
-test('customer sends a print-only file, operator approves and prints, completion deletes the original and previews', async ({ browser, request }) => {
+test('customer sends a print-only file, operator approves and prints, completion releases local document pages', async ({ browser, request }) => {
   const peers = await openCounter(browser);
   try {
     const job = await upload(peers.customer, peers.png);
@@ -39,7 +40,7 @@ test('customer sends a print-only file, operator approves and prints, completion
     await expect(peers.operator.getByRole('button', { name: 'Edit file · download' })).toBeDisabled();
     await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
     const original = await request.get(`/api/print/jobs/${job.id}/original`, { headers: { Authorization: `Bearer ${peers.owner.token}` } });
-    expect(original.status()).toBe(403);
+    expect(original.status()).toBe(410);
     await peers.operator.screenshot({ path: 'test-results/droply-print-dashboard.png', fullPage: true });
     const popupEvent = peers.operator.waitForEvent('popup');
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
@@ -49,7 +50,7 @@ test('customer sends a print-only file, operator approves and prints, completion
     await expect(peers.customer.getByRole('heading', { name: 'Printing', exact: true })).toBeVisible();
     await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect', exact: true })).toBeVisible();
-    await expect(print.getByRole('heading', { name: 'Request closed · server file deleted' })).toBeVisible();
+    await expect(print.getByRole('heading', { name: 'Request closed · local file released' })).toBeVisible();
     await expect(print.locator('.print-sheet')).toHaveCount(0);
     expect((await request.get(`/api/print/jobs/${job.id}/pages/1`, { headers: { Authorization: `Bearer ${peers.owner.token}` } })).status()).toBe(410);
     await print.close();
@@ -66,7 +67,7 @@ test('only the customer can allow or revoke edit downloads; rejection clears fil
     const download = await downloadEvent; expect(await readFile((await download.path())!)).toEqual(peers.png);
     await peers.customer.getByRole('checkbox').uncheck();
     await expect(edit).toBeDisabled();
-    expect((await request.get(`/api/print/jobs/${job.id}/original`, { headers: { Authorization: `Bearer ${peers.owner.token}` } })).status()).toBe(403);
+    expect((await request.get(`/api/print/jobs/${job.id}/original`, { headers: { Authorization: `Bearer ${peers.owner.token}` } })).status()).toBe(410);
     await peers.customer.reload();
     await expect(peers.customer.getByRole('heading', { name: 'Waiting for approval' })).toBeVisible();
     await expect(peers.customer.getByRole('checkbox')).not.toBeChecked();
@@ -125,4 +126,139 @@ test('mobile screens fit, scanning has code fallback and the shop QR points to i
     expect(await peers.operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await peers.operator.screenshot({ path: 'test-results/droply-print-shop-mobile.png', fullPage: true });
   } finally { await peers.close(); }
+});
+
+test('oversized selections and drops are rejected before any request; valid files recover', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    const posts: string[] = [];
+    peers.customer.on('request', request => { if (request.method() === 'POST' && request.url().includes('/api/print/')) posts.push(request.url()); });
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'too-large.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(20 * 1024 * 1024 + 1) });
+    await expect(peers.customer.locator('.alert[role=alert]')).toContainText('Maximum file size is 20 MB');
+    await expect(peers.customer.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled();
+    expect(posts).toEqual([]);
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'valid.png', mimeType: 'image/png', buffer: peers.png });
+    await expect(peers.customer.locator('.alert[role=alert]')).toHaveCount(0);
+    await expect(peers.customer.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
+    await peers.customer.locator('.upload-zone').evaluate(element => {
+      const data = new DataTransfer(); data.items.add(new File([new Uint8Array(20 * 1024 * 1024 + 1)], 'large.pdf', { type: 'application/pdf' }));
+      element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+    });
+    await expect(peers.customer.locator('.alert[role=alert]')).toContainText('Maximum file size is 20 MB');
+    await expect(peers.customer.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled();
+    expect(posts).toEqual([]);
+    await upload(peers.customer, peers.png);
+    await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
+  } finally { await peers.close(); }
+});
+
+function pdfFixture() {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>'];
+  for (let i = 0; i < 2; i++) objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents ${i * 2 + 4} 0 R >>`, '<< /Length 0 >>\nstream\n\nendstream');
+  let pdf = '%PDF-1.4\n'; const offsets = [0];
+  for (const [i, object] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${object}\nendobj\n`; }
+  const xref = Buffer.byteLength(pdf); pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets.slice(1)) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  return Buffer.from(`${pdf}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+}
+
+for (const format of ['pdf', 'docx']) test(`${format} page counts and previews run locally; HTTP requests contain metadata only`, async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    let content: Buffer = pdfFixture();
+    if (format === 'docx') {
+      const zip = new JSZip();
+      zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+      zip.file('_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+      zip.file('word/document.xml', '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Private document text</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>');
+      content = await zip.generateAsync({ type: 'nodebuffer' });
+    }
+    const bodies: string[] = [], fileRequests: string[] = [];
+    for (const page of [peers.customer, peers.operator]) page.on('request', request => {
+      if (request.method() === 'POST' && request.url().includes('/api/print/')) bodies.push(request.postData() || '');
+      if (/\/api\/print\/jobs\/[^/]+\/(pages|original)/.test(request.url())) fileRequests.push(request.url());
+    });
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: `private.${format}`, mimeType: format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: content });
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.getByText(format === 'pdf' ? '2 pages detected' : '1 page detected')).toBeVisible();
+    await peers.customer.getByRole('button', { name: 'Send to shop', exact: true }).click();
+    if (format === 'pdf') await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
+    else await expect(peers.operator.locator('.local-word-page')).toContainText('Private document text');
+    expect(fileRequests).toEqual([]);
+    for (const body of bodies) { expect(body.length).toBeLessThan(4096); expect(() => JSON.parse(body)).not.toThrow(); expect(body).not.toContain('Private document text'); expect(body).not.toContain('%PDF'); }
+    const popup = peers.operator.waitForEvent('popup'); await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
+    const print = await popup;
+    await expect(print.locator('html')).toHaveAttribute('data-print-opened', 'true');
+    await expect(print.locator('.print-sheet')).toHaveCount(format === 'pdf' ? 2 : 1);
+    if (format === 'docx') await expect(print.locator('.local-word-page')).toContainText('Private document text');
+    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click(); await print.close();
+  } finally { await peers.close(); }
+});
+
+test('shop refresh transfers the file again from the customer without server storage', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await upload(peers.customer, peers.png);
+    await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
+    await peers.operator.reload();
+    await expect(peers.operator.locator('.paper-stage img')).toBeVisible({ timeout: 25_000 });
+    await expect(peers.operator.getByRole('button', { name: 'Approve and print', exact: true })).toBeEnabled();
+    await expect(peers.customer.getByRole('heading', { name: 'Waiting for approval' })).toBeVisible();
+  } finally { await peers.close(); }
+});
+
+test('proxy HTML errors show a useful message instead of a JSON parser error', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await peers.customer.route('**/api/print/shops/*/jobs', route => route.fulfill({ status: 413, contentType: 'text/html', body: '<h1>Request Entity Too Large</h1>' }));
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'small.png', mimeType: 'image/png', buffer: peers.png });
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.locator('.alert[role=alert]')).toContainText('server limit');
+    await expect(peers.customer.locator('.alert[role=alert]')).not.toContainText('expected pattern');
+  } finally { await peers.close(); }
+});
+
+test('HTTPS requirement is explained before a document request is created', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await peers.customer.evaluate(() => Object.defineProperty(window, 'isSecureContext', { value: false, configurable: true }));
+    const posts: string[] = [];
+    peers.customer.on('request', request => { if (request.method() === 'POST' && request.url().includes('/api/print/')) posts.push(request.url()); });
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'small.png', mimeType: 'image/png', buffer: peers.png });
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.locator('.alert[role=alert]')).toContainText('requires HTTPS');
+    expect(posts).toEqual([]);
+  } finally { await peers.close(); }
+});
+
+test('customer can reselect the document after both tabs refresh', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await upload(peers.customer, peers.png);
+    await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
+    await peers.customer.reload();
+    await peers.operator.reload();
+    await expect(peers.customer.getByLabel('Choose print file')).toBeVisible({ timeout: 15_000 });
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'Assignment.png', mimeType: 'image/png', buffer: peers.png });
+    await peers.customer.getByRole('button', { name: 'Retry transfer', exact: true }).click();
+    await expect(peers.operator.locator('.paper-stage img')).toBeVisible({ timeout: 25_000 });
+    await expect(peers.operator.getByRole('button', { name: 'Approve and print', exact: true })).toBeEnabled();
+  } finally { await peers.close(); }
+});
+
+test('two customers transfer separate documents to the same shop', async ({ browser }) => {
+  const peers = await openCounter(browser), secondContext = await browser.newContext();
+  try {
+    const second = await secondContext.newPage(); await second.goto(`/#shop=${peers.code}`);
+    await expect(second.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
+    const secondPng = await sharp({ create: { width: 40, height: 60, channels: 3, background: '#ff0000' } }).png().toBuffer();
+    const [firstJob, secondJob] = await Promise.all([upload(peers.customer, peers.png, true), upload(second, secondPng, true)]);
+    for (const [job, expected] of [[firstJob, peers.png], [secondJob, secondPng]] as const) {
+      await peers.operator.locator('.queue-item').filter({ hasText: job.code }).click();
+      await expect(peers.operator.locator('.detail-title h2')).toHaveText(job.code);
+      const downloadEvent = peers.operator.waitForEvent('download');
+      await peers.operator.getByRole('button', { name: 'Edit file · download' }).click();
+      expect(await readFile((await (await downloadEvent).path())!)).toEqual(expected);
+    }
+  } finally { await secondContext.close(); await peers.close(); }
 });

@@ -7,3 +7,7 @@ playwright-report/
 test-results/
 *.tsbuildinfo
 *.log
+
+# Generated from the pinned pdfjs-dist dependency before build/dev.
+public/pdf.worker.min.mjs
+public/pdfjs/

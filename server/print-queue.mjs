@@ -1,13 +1,5 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, writeFile, rm, chmod } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import sharp from 'sharp';
-
-const run = promisify(execFile);
-const MAX_BYTES = 20 * 1024 * 1024;
+import { MAX_PRINT_BYTES } from '../lib/print-limits.mjs';
 const ACTIVE = new Set(['draft', 'pending', 'printing']);
 const token = () => randomBytes(32).toString('hex');
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -29,11 +21,11 @@ export function selectedPages(value, count) {
 }
 
 async function body(req, limit = 4096) {
-  if (Number(req.headers['content-length']) > limit) { req.resume(); throw fail(413, 'Choose a file smaller than 20 MB.'); }
+  if (Number(req.headers['content-length']) > limit) { req.resume(); throw fail(413, 'Request metadata is too large.'); }
   const chunks = []; let length = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > limit) { req.resume(); throw fail(413, 'Choose a file smaller than 20 MB.'); }
+    if (length > limit) { req.resume(); throw fail(413, 'Request metadata is too large.'); }
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -43,18 +35,14 @@ async function json(req) {
   catch (error) { if (error.status) throw error; throw fail(400, 'Invalid request.'); }
 }
 
-export async function createPrintQueue({ origins = [], dev = false, now = Date.now, storageRoot, trustProxy = false } = {}) {
-  if (storageRoot) { await rm(storageRoot, { recursive: true, force: true }); await mkdir(storageRoot, { mode: 0o700 }); }
-  const root = storageRoot || await mkdtemp(path.join(tmpdir(), 'droply-print-'));
-  await chmod(root, 0o700);
-  const shops = new Map(), jobs = new Map(), rates = new Map(), renders = new Map();
-  let processing = 0, rendering = 0;
+export async function createPrintQueue({ origins = [], dev = false, now = Date.now, trustProxy = false } = {}) {
+  // Metadata only. Document bytes are never accepted or written by this service.
+  const shops = new Map(), jobs = new Map(), rates = new Map();
   const check = (req, secret) => { if (!equal(bearer(req), secret)) throw fail(403, 'You do not have permission to access this request.'); };
-  const info = job => ({ id: job.id, code: job.code, shopCode: job.shopCode, name: job.name, pages: job.pages, size: job.size, status: job.status, settings: job.settings, allowEdit: job.allowEdit, total: job.total, created: job.created, expires: job.expires });
+  const info = job => ({ id: job.id, code: job.code, shopCode: job.shopCode, name: job.name, pages: job.pages, size: job.size, received: job.received, status: job.status, settings: job.settings, allowEdit: job.allowEdit, total: job.total, created: job.created, expires: job.expires });
   const purge = async (job, status) => {
     job.status = status;
     job.expires = now() + 60 * 60_000;
-    await rm(job.dir, { recursive: true, force: true });
   };
   const expire = async () => {
     for (const [id, job] of jobs) if (job.expires <= now()) {
@@ -79,21 +67,13 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
     res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" });
     res.end(type === 'application/json' ? JSON.stringify(data) : data);
   };
-  async function render(job, page) {
-    if (job.image) return readFile(path.join(job.dir, 'page.png'));
-    const output = path.join(job.dir, `page-${page}`);
-    if (renders.has(output)) return renders.get(output);
-    try { return await readFile(`${output}.png`); } catch { /* Render on demand. */ }
-    if (renders.has(output)) return renders.get(output);
-    if (rendering >= 2) throw fail(503, 'The printer is preparing other pages. Please retry.');
-    rendering++;
-    const pending = (async () => {
-      await run('pdftoppm', ['-f', String(page), '-l', String(page), '-scale-to', '2480', '-singlefile', '-png', path.join(job.dir, 'document.pdf'), output], { timeout: 30_000, maxBuffer: 1024 * 1024 });
-      return await readFile(`${output}.png`);
-    })();
-    renders.set(output, pending);
-    try { return await pending; } finally { rendering--; renders.delete(output); }
-  }
+  const authenticate = (id, secret) => {
+    const job = jobs.get(id), shop = job && shops.get(job.shopCode);
+    if (!job || !shop || shop.expires <= now() || job.expires <= now() || !ACTIVE.has(job.status)) throw fail(410, 'Print request closed or expired.');
+    if (equal(secret, shop.token)) return { role: 'shop', job: info(job) };
+    if (equal(secret, job.token)) return { role: 'customer', job: info(job) };
+    throw fail(403, 'You do not have permission to connect to this request.');
+  };
   async function route(req, res) {
     const url = new URL(req.url, 'http://localhost');
     if (!url.pathname.startsWith('/api/print/')) return false;
@@ -123,45 +103,21 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
         }
         if (parts[2] === 'jobs' && parts.length === 3 && req.method === 'GET') {
           check(req, shop.token);
-          send(res, 200, [...jobs.values()].filter(j => j.shopCode === shop.code && j.status !== 'draft').map(info)); return true;
+          send(res, 200, [...jobs.values()].filter(j => j.shopCode === shop.code).map(info)); return true;
         }
         if (parts[2] === 'jobs' && parts.length === 3 && req.method === 'POST') {
           limited(req, 'upload', 15);
-          if (processing >= 2 || jobs.size >= 5000 || [...jobs.values()].filter(j => ACTIVE.has(j.status)).length >= 20) throw fail(503, 'The print service is busy. Please try again shortly.');
-          processing++;
-          let dir;
-          try {
-            const buffer = await body(req, MAX_BYTES + 65536);
-            const form = await new Request('http://localhost', { method: 'POST', headers: { 'content-type': req.headers['content-type'] || '' }, body: buffer }).formData().catch(() => { throw fail(400, 'Choose a PDF, Word document or image.'); });
-            const file = form.get('file');
-            if (!(file instanceof File) || !file.size || file.size > MAX_BYTES) throw fail(400, 'Choose a non-empty file up to 20 MB.');
-            const extension = path.extname(file.name).toLowerCase();
-            if (!['.pdf', '.docx', '.png', '.jpg', '.jpeg', '.webp'].includes(extension)) throw fail(400, 'Supported files: PDF, Word (.docx), PNG, JPG and WebP.');
-            dir = await mkdtemp(path.join(root, 'job-'));
-            const original = path.join(dir, `original${extension}`);
-            await writeFile(original, Buffer.from(await file.arrayBuffer()), { mode: 0o600 });
-            let pages = 1;
-            const image = ['.png', '.jpg', '.jpeg', '.webp'].includes(extension);
-            if (image) await sharp(original, { limitInputPixels: 40_000_000 }).rotate().resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true }).png().toFile(path.join(dir, 'page.png'));
-            else {
-              if (extension === '.docx') {
-                await run('libreoffice', [`-env:UserInstallation=file://${dir}/lo-profile`, '--headless', '--convert-to', 'pdf', '--outdir', dir, original], { timeout: 45_000, maxBuffer: 1024 * 1024 });
-                await writeFile(path.join(dir, 'document.pdf'), await readFile(path.join(dir, 'original.pdf')), { mode: 0o600 });
-              } else await writeFile(path.join(dir, 'document.pdf'), await readFile(original), { mode: 0o600 });
-              const result = await run('pdfinfo', [path.join(dir, 'document.pdf')], { timeout: 15_000, maxBuffer: 1024 * 1024 });
-              pages = Number(result.stdout.match(/^Pages:\s+(\d+)/m)?.[1]);
-              if (!pages || pages > 100) throw fail(400, 'Choose a document with 1 to 100 pages.');
-            }
-            if (!shops.has(shop.code) || shop.expires <= now()) throw fail(410, 'This shop has closed.');
-            const id = randomBytes(16).toString('hex');
-            const job = { id, code: `A-${++shop.sequence}`, shopCode: shop.code, token: token(), name: path.basename(file.name).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160), pages, size: file.size, dir, original, image, status: 'draft', allowEdit: false, settings: { colour: 'bw', sides: 'single', range: 'all', copies: 1 }, total: 0, created: now(), expires: now() + 15 * 60_000 };
-            jobs.set(id, job);
-            send(res, 201, { ...info(job), token: job.token }); return true;
-          } catch (error) {
-            if (dir) await rm(dir, { recursive: true, force: true });
-            if (error.status) throw error;
-            throw fail(400, 'Could not read this file. Use an unlocked PDF, a valid DOCX or an image. Check that Poppler and LibreOffice are installed on the server.');
-          } finally { processing--; }
+          if (jobs.size >= 5000 || [...jobs.values()].filter(j => ACTIVE.has(j.status)).length >= 20) throw fail(503, 'The print service is busy. Please try again shortly.');
+          if (!String(req.headers['content-type']).startsWith('application/json')) { req.resume(); throw fail(415, 'Document uploads are disabled. Files transfer between devices.'); }
+          const data = await json(req);
+          const name = typeof data.name === 'string' ? data.name.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160) : '';
+          if (!name || !/\.(pdf|docx|png|jpe?g|webp)$/i.test(name)) throw fail(400, 'Choose a PDF, Word document or image.');
+          if (!Number.isSafeInteger(data.size) || data.size < 1 || data.size > MAX_PRINT_BYTES) throw fail(413, 'File is too large. Maximum file size is 20 MB.');
+          if (!Number.isInteger(data.pages) || data.pages < 1 || data.pages > 100) throw fail(400, 'Choose a document with 1 to 100 pages.');
+          const id = randomBytes(16).toString('hex');
+          const job = { id, code: `A-${++shop.sequence}`, shopCode: shop.code, token: token(), name, pages: data.pages, size: data.size, received: false, status: 'draft', allowEdit: false, settings: { colour: 'bw', sides: 'single', range: 'all', copies: 1 }, total: 0, created: now(), expires: now() + 15 * 60_000 };
+          jobs.set(id, job);
+          send(res, 201, { ...info(job), token: job.token }); return true;
         }
       }
       if (parts[0] === 'jobs' && parts[1]) {
@@ -171,11 +127,18 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
         const owner = equal(bearer(req), shop.token), customer = equal(bearer(req), job.token);
         if (!owner && !customer) throw fail(403, 'You do not have permission to access this request.');
         if (parts.length === 2 && req.method === 'GET') { send(res, 200, info(job)); return true; }
+        if (parts[2] === 'received' && req.method === 'POST' && parts.length === 3) {
+          if (!owner || !ACTIVE.has(job.status)) throw fail(409, 'Only the shop can confirm receipt of an active file.');
+          const data = await json(req);
+          if (typeof data.received !== 'boolean') throw fail(400, 'Invalid receipt.');
+          job.received = data.received; send(res, 200, info(job)); return true;
+        }
         if (parts[2] === 'submit' && req.method === 'POST' && parts.length === 3) {
           if (!customer || job.status !== 'draft') throw fail(409, 'This request has already been sent or closed.');
+          if (!job.received) throw fail(409, 'Keep both devices open until the file reaches the shop.');
           const data = await json(req);
-          // Recheck after reading the body: cancellation may have happened in the meantime.
-          if (job.status !== 'draft') throw fail(409, 'This request is closed.');
+          // Recheck after reading the body: cancellation or receipt recovery may have happened.
+          if (job.status !== 'draft' || !job.received) throw fail(409, 'This request is closed.');
           if (!['bw', 'colour'].includes(data.colour) || !['single', 'double'].includes(data.sides) || !Number.isInteger(data.copies) || data.copies < 1 || data.copies > 20 || typeof data.allowEdit !== 'boolean') throw fail(400, 'Check the print settings. Copies must be between 1 and 20.');
           const pages = selectedPages(data.range, job.pages);
           if (pages.length * data.copies > 200) throw fail(400, 'Use at most 200 printed pages including copies.');
@@ -194,28 +157,12 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
           const { action } = await json(req);
           if (action === 'cancel' && customer && ['draft', 'pending'].includes(job.status)) await purge(job, 'cancelled');
           else if (action === 'reject' && owner && job.status === 'pending') await purge(job, 'rejected');
-          else if (action === 'approve' && owner && job.status === 'pending') job.status = 'printing';
+          else if (action === 'approve' && owner && job.received && job.status === 'pending') job.status = 'printing';
           else if (action === 'complete' && owner && job.status === 'printing') await purge(job, 'ready');
           else throw fail(409, 'This action is unavailable for the current request.');
           send(res, 200, info(job)); return true;
         }
-        if (parts[2] === 'original' && req.method === 'GET' && parts.length === 3) {
-          if (!owner || !job.allowEdit) throw fail(403, 'The customer has not allowed editing or downloading.');
-          if (!['pending', 'printing'].includes(job.status)) throw fail(410, 'This file has been removed.');
-          const bytes = await readFile(job.original);
-          if (!job.allowEdit || !['pending', 'printing'].includes(job.status)) throw fail(410, 'Download permission was revoked or the request closed.');
-          res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(job.name).replace(/'/g, '%27')}`);
-          send(res, 200, bytes, 'application/octet-stream'); return true;
-        }
-        if (parts[2] === 'pages' && parts.length === 4 && req.method === 'GET') {
-          if (!owner) throw fail(403, 'Only the shop operator can preview this request.');
-          if (!['pending', 'printing'].includes(job.status)) throw fail(410, 'This file has been removed.');
-          const page = Number(parts[3]);
-          if (!Number.isInteger(page) || page < 1 || page > job.pages) throw fail(400, 'Page unavailable.');
-          const bytes = await render(job, page);
-          if (!['pending', 'printing'].includes(job.status)) { await rm(job.dir, { recursive: true, force: true }); throw fail(410, 'This file has been removed.'); }
-          send(res, 200, bytes, 'image/png'); return true;
-        }
+        if (['original', 'pages'].includes(parts[2])) throw fail(410, 'Files are available only in the shop browser. The server stores no documents.');
       }
       throw fail(404, 'Not found.');
     } catch (error) {
@@ -224,5 +171,5 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
     }
     return true;
   }
-  return { route, expire, root, close: async () => { clearInterval(timer); await rm(root, { recursive: true, force: true }); } };
+  return { route, expire, authenticate, close: async () => { clearInterval(timer); shops.clear(); jobs.clear(); rates.clear(); } };
 }

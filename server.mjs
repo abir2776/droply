@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
 import next from 'next';
 import { createPrintQueue } from './server/print-queue.mjs';
-import path from 'node:path';
-import { tmpdir } from 'node:os';
+import { Server } from 'socket.io';
+import { attachPrintSignaling } from './server/print-signaling.mjs';
 
 const dev = process.argv.includes('--dev');
 const port = Number(process.env.PORT || 3001);
@@ -24,12 +24,21 @@ const httpServer = createServer(async (req, res) => {
   if (await queue.route(req, res)) return;
   handler(req, res);
 });
-// Bind first: a duplicate process must never erase a running server's files.
+// Bind first so a duplicate process fails before initializing the queue.
 await new Promise((resolve, reject) => { httpServer.once('error', reject); httpServer.listen(port, hostname, resolve); });
-const queue = await createPrintQueue({ origins: allowedOrigins, dev, trustProxy: process.env.TRUST_PROXY === 'true', storageRoot: path.join(tmpdir(), `droply-print-port-${port}`) });
+const queue = await createPrintQueue({ origins: allowedOrigins, dev, trustProxy: process.env.TRUST_PROXY === 'true' });
+const io = new Server(httpServer, {
+  maxHttpBufferSize: 64 * 1024,
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin;
+    callback(null, Boolean(!origin || allowedOrigins.includes(origin) || (dev && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))));
+  },
+});
+const signaling = attachPrintSignaling(io, queue);
 ready(queue);
 console.log(`Droply ready on http://${hostname}:${port} (${dev ? 'development' : 'production'})`);
 const shutdown = () => {
+  signaling.close(); io.disconnectSockets(true); io.close();
   httpServer.close(async () => { await queue.close(); process.exit(0); });
   setTimeout(() => process.exit(0), 8000).unref();
 };
