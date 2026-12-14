@@ -1,207 +1,132 @@
 'use client';
 
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { ArrowDown, ArrowDownLeft, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight, Bluetooth, Check, CheckCheck, ChevronDown, CircleHelp, Clipboard, Copy, Download, File, FileArchive, FileCode2, FileImage, FileText, Folder, Globe2, Link2, LoaderCircle, LockKeyhole, MonitorSmartphone, Plus, QrCode, Radio, ScanLine, ShieldCheck, Signal, Sparkles, Upload, Wifi, X } from 'lucide-react';
-import { useSession, type Mode, type Role } from '@/lib/use-session';
-import { fileMeta, selectionError } from '@/lib/transfer';
-import { CODE_PATTERN, normalizeCode } from '@/lib/protocol.mjs';
-import { QrScanner } from '@/components/qr-scanner';
+import { ArrowRight, Bell, Check, ChevronLeft, ChevronRight, Download, FileText, LockKeyhole, Printer, QrCode, ShieldCheck, Upload, X } from 'lucide-react';
+import { QrScanner } from '../components/qr-scanner';
+import { api, type Job, type Shop, labels, money, pageImage, pageNumbers } from '../lib/print-client';
 
-const modes = [
-  { id: 'wifi' as const, title: 'Wi-Fi / hotspot', description: 'On the same network', Icon: Wifi },
-  { id: 'internet' as const, title: 'Mobile internet', description: 'Across any distance', Icon: Signal },
-  { id: 'bluetooth' as const, title: 'Bluetooth', description: 'About browser support', Icon: Bluetooth },
-];
-function bytes(value: number) {
-  if (value < 1024) return `${value} B`;
-  const unit = value < 1024 ** 2 ? 'KB' : value < 1024 ** 3 ? 'MB' : 'GB';
-  return `${(value / 1024 ** (unit === 'KB' ? 1 : unit === 'MB' ? 2 : 3)).toFixed(1)} ${unit}`;
+const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
+function Permission({ allowed, disabled, onChange }: { allowed: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
+  return <label className={`permission ${allowed ? 'allowed' : ''}`}><input type="checkbox" checked={allowed} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span><strong>Allow shop to edit & download</strong><small>{allowed ? 'The shop can save the original and edit it in any app.' : 'Off by default. The original stays off the shop computer.'}</small></span><LockKeyhole size={19} /></label>;
 }
-function fileIcon(name: string) {
-  if (/\.(png|jpe?g|gif|webp|heic|svg)$/i.test(name)) return FileImage;
-  if (/\.(zip|rar|7z|tar|gz)$/i.test(name)) return FileArchive;
-  if (/\.(js|ts|tsx|jsx|html|css|py|java|json)$/i.test(name)) return FileCode2;
-  return FileText;
+function Preview({ job, secret }: { job: Job; secret: string }) {
+  const [page, setPage] = useState(1), [url, setUrl] = useState(''), [error, setError] = useState(''), [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController(); let objectUrl = '';
+    setUrl(''); setError('');
+    pageImage(job.id, page, secret, controller.signal).then(value => { objectUrl = value; if (controller.signal.aborted) URL.revokeObjectURL(value); else setUrl(value); }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [job.id, page, secret, retry]);
+  return <div className="document-preview"><div className="preview-bar"><span><FileText size={15} /> Document preview</span><div><button className="icon-button" aria-label="Previous page" disabled={page <= 1} onClick={() => setPage(n => n - 1)}><ChevronLeft size={17} /></button><span>{page} / {job.pages}</span><button className="icon-button" aria-label="Next page" disabled={page >= job.pages} onClick={() => setPage(n => n + 1)}><ChevronRight size={17} /></button></div></div><div className="paper-stage">{url ? <img src={url} alt={`Page ${page} of ${job.name}`} className={job.settings.colour === 'bw' ? 'grayscale' : ''} /> : error ? <div className="preview-message">{error}<button className="secondary" onClick={() => setRetry(n => n + 1)}>Retry preview</button></div> : <span className="muted">Preparing preview…</span>}</div><p className="preview-note"><LockKeyhole size={13} /> Rendered preview · original download {job.allowEdit ? 'allowed by customer' : 'locked'}</p></div>;
 }
-function Logo({ small = false }: { small?: boolean }) { return <span className={`brand ${small ? 'brand-small' : ''}`}><span className="brand-mark"><ArrowRight size={20} /><ArrowLeft size={20} /></span>droply<span className="brand-period">.</span></span>; }
 
 export default function Home() {
-  const [role, setRole] = useState<Role>('receive');
-  const [mode, setMode] = useState<Mode>('wifi');
-  const [inputCode, setInputCode] = useState('');
-  const [deviceName, setDeviceName] = useState('');
-  const [scanner, setScanner] = useState(false);
-  const [files, setFiles] = useState<globalThis.File[]>([]);
-  const [dragging, setDragging] = useState(false);
-  const [toast, setToast] = useState('');
-  const [clock, setClock] = useState(0);
-  const [zipping, setZipping] = useState(false);
-  const [help, setHelp] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const folderInput = useRef<HTMLInputElement>(null);
-  const session = useSession();
-  const busy = !['idle', 'closed'].includes(session.stage);
-  const connected = session.stage === 'connected';
-  const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
-  const remaining = Math.max(0, Math.ceil((session.expires - clock) / 1000));
-  const joinLink = session.code && typeof window !== 'undefined' ? `${window.location.origin}/#join=${session.code}&mode=${mode}` : '';
-
+  const [role, setRole] = useState<'customer' | 'shop'>('customer');
+  const [owned, setOwned] = useState<Shop | null>(null), [shop, setShop] = useState<Shop | null>(null);
+  const [code, setCode] = useState(''), [shopName, setShopName] = useState(''), [bw, setBw] = useState('2'), [colourPrice, setColourPrice] = useState('10');
+  const [job, setJob] = useState<Job | null>(null), [jobs, setJobs] = useState<Job[]>([]), [selected, setSelected] = useState('');
+  const [file, setFile] = useState<File | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [colour, setColour] = useState<'bw' | 'colour'>('bw'), [sides, setSides] = useState<'single' | 'double'>('single'), [range, setRange] = useState('all'), [copies, setCopies] = useState(1), [allowEdit, setAllowEdit] = useState(false);
+  const [scanner, setScanner] = useState(false), [invite, setInvite] = useState(''), [notification, setNotification] = useState(false), [loaded, setLoaded] = useState(false);
+  const input = useRef<HTMLInputElement>(null), seen = useRef(new Set<string>());
+  const jobRevision = useRef(0), queueRevision = useRef(0);
+  const picked = jobs.find(j => j.id === selected) || jobs.find(j => j.status === 'pending') || jobs[0];
+  const pending = jobs.filter(j => j.status === 'pending').length;
   useEffect(() => {
-    setClock(Date.now());
-    const hash = new URLSearchParams(window.location.hash.slice(1));
-    const code = normalizeCode(hash.get('join'));
-    if (CODE_PATTERN.test(code)) { setInputCode(code); setRole('send'); setMode(hash.get('mode') === 'internet' ? 'internet' : 'wifi'); history.replaceState(null, '', window.location.pathname); }
-    const agent = navigator.userAgent;
-    setDeviceName(/iPhone|iPad/.test(agent) ? 'My iPhone / iPad' : /Android/.test(agent) ? 'My Android' : /Mac/.test(agent) ? 'My Mac' : /Windows/.test(agent) ? 'My Windows PC' : 'My device');
-    const timer = setInterval(() => setClock(Date.now()), 1000);
-    return () => clearInterval(timer);
+    try {
+      const savedShop = sessionStorage.getItem('droply-shop');
+      if (savedShop) { const value = JSON.parse(savedShop); setOwned(value); if (!location.hash) setRole('shop'); }
+      const savedJob = sessionStorage.getItem('droply-job');
+      if (savedJob) { const value = JSON.parse(savedJob); setJob(value); void api<Shop>(`shops/${value.shopCode}`).then(setShop).catch(() => {}); }
+    } catch { /* Invalid local state can be replaced with a new session. */ }
+    const params = new URLSearchParams(location.hash.slice(1));
+    const initial = params.get('shop');
+    if (initial) { try { const saved = JSON.parse(sessionStorage.getItem('droply-job') || 'null'); if (saved && saved.shopCode !== initial) setJob(null); } catch {} setCode(initial); setRole('customer'); void api<Shop>(`shops/${initial}`).then(setShop).catch(e => setError(e.message)); }
+    setLoaded(true);
   }, []);
-  useEffect(() => { if (toast) { const t = setTimeout(() => setToast(''), 3000); return () => clearTimeout(t); } }, [toast]);
+  useEffect(() => { if (owned) { sessionStorage.setItem('droply-shop', JSON.stringify(owned)); setInvite(`${location.origin}/#shop=${owned.code}`); } }, [owned]);
+  useEffect(() => { if (loaded) { if (job) sessionStorage.setItem('droply-job', JSON.stringify(job)); else sessionStorage.removeItem('droply-job'); } }, [job, loaded]);
+  useEffect(() => {
+    if (!owned) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const revision = queueRevision.current;
+      try {
+        const list = await api<Job[]>(`shops/${owned.code}/jobs`, owned.token);
+        if (stopped) return;
+        if (revision !== queueRevision.current) { timer = setTimeout(poll, 2000); return; }
+        for (const item of list) if (item.status === 'pending' && !seen.current.has(item.id)) {
+          setNotice(`New request ${item.code} is waiting for your approval`);
+          if ('Notification' in window && Notification.permission === 'granted') new Notification('Droply · New print request', { body: `${item.code} · ${item.name}` });
+        }
+        seen.current = new Set(list.map(j => j.id)); setJobs(list);
+      } catch (e) { if (!stopped) { setError((e as Error).message); if ((e as Error & { status?: number }).status === 404) { setOwned(null); setJobs([]); sessionStorage.removeItem('droply-shop'); } } }
+      if (!stopped) timer = setTimeout(poll, 2000);
+    };
+    void poll(); return () => { stopped = true; clearTimeout(timer); };
+  }, [owned]);
+  useEffect(() => {
+    if (!job || !active(job)) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const revision = jobRevision.current;
+      try { const next = await api<Job>(`jobs/${job.id}`, job.token); if (!stopped && revision === jobRevision.current) setJob(old => old?.id === next.id ? { ...next, token: old.token } : old); }
+      catch (e) { if (!stopped) { setError((e as Error).message); if ([404, 410].includes((e as Error & { status?: number }).status || 0)) setJob(old => old?.id === job.id ? { ...old, status: 'expired' } : old); } }
+      if (!stopped) timer = setTimeout(poll, 2000);
+    };
+    timer = setTimeout(poll, 1500); return () => { stopped = true; clearTimeout(timer); };
+  }, [job?.id, job?.token, job?.status]);
+  useEffect(() => { document.title = role === 'shop' && pending ? `(${pending}) Print requests · Droply` : 'Droply · Scan. Send. Print.'; }, [role, pending]);
+  async function perform(work: () => Promise<void>) { setBusy(true); setError(''); try { await work(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
+  function updateJob(value: Job) { jobRevision.current++; setJob(old => ({ ...value, token: old?.token })); }
+  async function changePermission(value: boolean) {
+    if (!job || busy) return;
+    const previous = job;
+    updateJob({ ...job, allowEdit: value });
+    await perform(async () => {
+      try { updateJob(await api<Job>(`jobs/${previous.id}/permission`, previous.token, { allowEdit: value })); }
+      catch (e) { updateJob(previous); throw e; }
+    });
+  }
+  async function shopAction(item: Job, action: string) {
+    if (!owned) return;
+    const popup = action === 'approve' ? window.open('about:blank', '_blank') : null;
+    if (action === 'approve' && !popup) { setError('Allow pop-ups for this site to open the print window.'); return; }
+    await perform(async () => {
+      queueRevision.current++;
+      try {
+        const next = await api<Job>(`jobs/${item.id}/action`, owned.token, { action });
+        queueRevision.current++;
+        setJobs(old => old.map(j => j.id === item.id ? next : j));
+        if (popup) popup.location.href = `/print/${item.id}`;
+      } catch (e) { popup?.close(); throw e; }
+    });
+  }
+  async function download(item: Job) {
+    if (!owned) return;
+    await perform(async () => {
+      const response = await fetch(`/api/print/jobs/${item.id}/original`, { headers: { Authorization: `Bearer ${owned.token}` }, cache: 'no-store' });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const url = URL.createObjectURL(await response.blob()); const a = document.createElement('a'); a.href = url; a.download = item.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice('Original downloaded. Open it in your preferred app. Delete your local copy when finished.');
+    });
+  }
+  const estimatedPages = job ? pageNumbers(range, job.pages).length : 0;
+  const estimated = estimatedPages * copies * (colour === 'bw' ? shop?.bw || 0 : shop?.colour || 0);
+  const step = !job ? 1 : job.status === 'draft' ? 2 : 3;
 
-  const changeRole = (next: Role) => { if (next === role) return; session.reset(); setRole(next); setFiles([]); };
-  const selectFiles = (selected: globalThis.File[]) => {
-    if (!selected.length) return;
-    const next = [...files, ...selected];
-    const error = selectionError(next);
-    if (error) { session.setError(error); return; }
-    session.setError(''); setFiles(next);
-  };
-  const onFileInput = (event: ChangeEvent<HTMLInputElement>) => { selectFiles(Array.from(event.target.files || [])); event.target.value = ''; };
-  const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault(); setDragging(false);
-    if (session.sending) return;
-    if (Array.from(event.dataTransfer.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) { session.setError('Use “Choose folder” to include every file in a project folder.'); return; }
-    selectFiles(Array.from(event.dataTransfer.files));
-  };
-  const copy = async (value: string) => { try { await navigator.clipboard.writeText(value); setToast('Copied to clipboard'); } catch { setToast('Copy unavailable. Select and copy the pairing code.'); } };
-  const scanned = (text: string) => {
-    setScanner(false);
-    try {
-      const url = new URL(text);
-      if (url.origin !== window.location.origin) throw new Error('wrong site');
-      const params = new URLSearchParams(url.hash.slice(1));
-      const code = normalizeCode(params.get('join'));
-      if (!CODE_PATTERN.test(code) || !['wifi', 'internet'].includes(params.get('mode') || '')) throw new Error('invalid code');
-      if (params.get('mode') !== mode) { session.setError('Choose the same connection option as the receiver before scanning.'); return; }
-      setInputCode(code); setToast('QR scanned. Connect to request permission.');
-    } catch { session.setError('That is not a Droply pairing QR code from this site.'); }
-  };
-  const downloadZip = async () => {
-    setZipping(true);
-    try {
-      const { default: JSZip } = await import('jszip');
-      const zip = new JSZip();
-      // Prefix batches if the same path was sent more than once.
-      const used = new Set<string>();
-      session.received.forEach((f, i) => { let path = f.path; if (used.has(path)) path = `batch-${i + 1}/${path}`; used.add(path); zip.file(path, f.blob); });
-      const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
-      const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'droply-project.zip'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch { session.setError('Could not build the ZIP. Download the files individually, or send a smaller batch.'); }
-    finally { setZipping(false); }
-  };
-
-  return <>
-    <header className="site-header"><a href="/" aria-label="Droply home"><Logo /></a><nav><a href="#how-it-works">How it works</a><button onClick={() => setHelp(true)} className="nav-help"><CircleHelp size={16} /> Help</button><span className="header-note"><span className="status-dot" /> No account. Just connect.</span></nav></header>
-
-    <main>
-      <section className="main-grid" aria-label="File sharing workspace">
-        <div className="intro">
-          <div className="eyebrow"><span /> SMALL DISTANCE. BIG POSSIBILITIES.</div>
-          <h1>Your files.<br />Their device.<br /><span>Just like that.</span><svg className="headline-swoosh" width="226" height="17" viewBox="0 0 226 17" fill="none" aria-hidden="true"><path d="M3 11C63 1 145 1 222 8M19 15C87 8 152 8 196 11" stroke="currentColor" strokeWidth="3" strokeLinecap="round" /></svg></h1>
-          <p className="intro-description">From a single photo to your next big project.<br className="desktop-break" /> Share straight between devices, with a scan.</p>
-          <div className="intro-tags"><span><ShieldCheck size={15} /> Encrypted in transit</span><span><MonitorSmartphone size={15} /> Any device, same site</span></div>
-
-          <div className="transfer-illustration" aria-hidden="true">
-            <div className="orbit orbit-one" /><div className="orbit orbit-two" />
-            <div className="floating-file code-file"><span className="file-fold" /><FileCode2 size={27} /><i /><i /></div>
-            <div className="floating-file image-file"><FileImage size={29} /><span>weekend.jpg</span></div>
-            <div className="device device-laptop"><div className="laptop-screen"><span /><Folder size={37} fill="currentColor" strokeWidth={1.2} /><i /></div><div className="laptop-base" /></div>
-            <div className="transfer-trail"><span /><span /><span /><div><ArrowUpRight size={26} /></div><span /><span /></div>
-            <div className="device device-phone"><div className="phone-camera" /><div className="phone-check"><Check size={25} strokeWidth={3} /></div><i /><i /></div>
-            <div className="floating-label"><span className="status-dot" /> A little closer. A lot easier.</div>
-            <Sparkles className="sparkle sparkle-one" size={20} /><Plus className="sparkle sparkle-two" size={18} />
-          </div>
-          <div className="privacy-note"><LockKeyhole size={15} /><span>Your files stay between you two.<br />No file storage on our servers.</span></div>
-        </div>
-
-        <div className="share-card">
-          <div className="card-topline"><span>LET’S MAKE THE CONNECTION</span><span className={`server-status ${session.online ? '' : 'offline'}`}><span className="status-dot" />{session.online ? 'Ready to pair' : 'Connecting'}</span></div>
-          <div className="role-tabs" role="tablist" aria-label="Choose transfer role">
-            <button role="tab" aria-selected={role === 'receive'} className={role === 'receive' ? 'active' : ''} onClick={() => changeRole('receive')} disabled={session.sending || session.stage === 'creating' || session.stage === 'connecting'}><ArrowDownLeft size={19} /> Receive files</button>
-            <button role="tab" aria-selected={role === 'send'} className={role === 'send' ? 'active' : ''} onClick={() => changeRole('send')} disabled={session.sending || session.stage === 'creating' || session.stage === 'connecting'}><ArrowUpRight size={19} /> Send files</button>
-          </div>
-
-          <div className="card-content">
-            <div className="step-heading"><span className="step-number">{connected ? <Check size={15} /> : '1'}</span><div><h2>{connected ? 'You’re connected.' : role === 'receive' ? 'Make room for something good.' : 'Good things are meant to be shared.'}</h2><p>{connected ? 'Keep both tabs open while your files travel.' : 'First, choose how you’d like to connect.'}</p></div></div>
-            {!connected && <div className="mode-options" role="radiogroup" aria-label="Connection method">
-              {modes.map(({ id, title, description, Icon }) => <button key={id} role="radio" aria-checked={mode === id} className={`mode-option ${mode === id ? 'selected' : ''}`} onClick={() => { setMode(id); session.setError(''); }} disabled={busy}>
-                <span className="mode-icon"><Icon size={21} /></span><span className="mode-title">{title}</span><span className="mode-description">{description}</span><span className="radio-dot">{mode === id && <span />}</span>
-              </button>)}
-            </div>}
-
-            {session.error && <div className="alert" role="alert"><CircleHelp size={17} /><span>{session.error}</span><button aria-label="Dismiss message" onClick={() => session.setError('')}><X size={15} /></button></div>}
-
-            {mode === 'bluetooth' && !busy ? <div className="bluetooth-info"><Bluetooth size={30} /><h3>A quick note on Bluetooth.</h3><p>Browsers can’t send files directly to another browser over Bluetooth. Use Wi-Fi / hotspot here, or use your device’s built-in Bluetooth file sharing where supported.</p><button className="primary full" onClick={() => setMode('wifi')}>Use Wi-Fi / hotspot <ArrowRight size={18} /></button></div>
-            : connected ? <div className="connected-workspace">
-              <div className="connection-banner"><span className="connection-pulse"><Radio size={19} /></span><div><strong>Secure device connection</strong><span>{mode === 'wifi' ? 'Wi-Fi / hotspot' : 'Internet'} · Pair check {session.verification}</span></div><ShieldCheck size={21} /></div>
-              {role === 'send' ? <>
-                <div className={`drop-zone ${dragging ? 'dragging' : ''} ${session.sending ? 'disabled' : ''}`} onDragOver={e => { e.preventDefault(); if (!session.sending) setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
-                  <span className="upload-icon"><Upload size={25} /></span><h3>Drop a little. Or a whole project.</h3><p>Drag files here, or choose from your device.</p>
-                  <div className="file-buttons"><button className="secondary" onClick={() => fileInput.current?.click()} disabled={session.sending}><Plus size={16} /> Add files</button><button className="text-button" onClick={() => folderInput.current?.click()} disabled={session.sending}><Folder size={16} /> Choose folder</button></div>
-                  <span className="limits">Any file type · 256 MB / file · 512 MB / batch</span>
-                </div>
-                <input ref={fileInput} type="file" multiple hidden onChange={onFileInput} />
-                <input ref={folderInput} type="file" multiple hidden {...({ webkitdirectory: '', directory: '' } as object)} onChange={onFileInput} />
-                {files.length > 0 && <div className="file-list" aria-label="Selected files">{files.map((f, i) => { const Icon = fileIcon(f.name); return <div className="file-row" key={`${fileMeta(f).path}-${i}`}><span className="file-type"><Icon size={19} /></span><div><strong title={fileMeta(f).path}>{fileMeta(f).path}</strong><span>{bytes(f.size)}</span></div><button className="icon-button" aria-label={`Remove ${f.name}`} disabled={session.sending} onClick={() => setFiles(old => old.filter((_, index) => index !== i))}><X size={16} /></button></div>; })}</div>}
-                <button className="primary full" disabled={!files.length || session.sending} onClick={() => void session.send(files)}>{session.sending ? <><LoaderCircle size={18} className="spin" />{session.progress ? 'Sending your files…' : 'Waiting for receiver to accept…'}</> : <>Send {files.length ? `${files.length} file${files.length === 1 ? '' : 's'} · ${bytes(totalBytes)}` : 'files'} <ArrowUpRight size={19} /></>}</button>
-              </> : <>
-                {session.offer ? <div className="incoming-offer"><div className="small-icon"><ArrowDownToLine size={24} /></div><h3>A delivery for you.</h3><p>{session.offer.length} files · {bytes(session.offer.reduce((n, f) => n + f.size, 0))}</p><div className="offer-names">{session.offer.slice(0, 4).map(f => <span key={f.path}><File size={14} />{f.path}</span>)}{session.offer.length > 4 && <span>+ {session.offer.length - 4} more</span>}</div><div className="button-pair"><button className="secondary" onClick={() => session.acceptFiles(false)}>Decline</button><button className="primary" onClick={() => session.acceptFiles(true)}>Accept files <ArrowDown size={17} /></button></div></div> : (!session.progress || session.progress.phase === 'done') && <div className="waiting-files"><span className="upload-icon"><ArrowDownToLine size={26} /></span><h3>{session.received.length ? 'Ready for another round.' : 'Ready when they are.'}</h3><p>Your sender can now choose files or a project folder.<br />You’ll approve each batch before it arrives.</p></div>}
-                <p className="memory-note">Files are held in this tab’s memory. Save your downloads before closing it.</p>
-              </>}
-              {session.progress && <div className={`progress-card ${session.progress.phase === 'done' ? 'finished' : ''}`} role="status"><div><strong>{session.progress.phase === 'done' ? <><CheckCheck size={17} /> All files delivered and verified</> : session.progress.phase === 'verifying' ? 'Checking file integrity…' : `${role === 'send' ? 'Sending' : 'Receiving'} ${session.progress.name}`}</strong><span>{session.progress.total === 0 ? (session.progress.phase === 'done' ? 100 : 0) : Math.floor(session.progress.bytes / session.progress.total * 100)}%</span></div><progress max={Math.max(1, session.progress.total)} value={session.progress.phase === 'done' ? Math.max(1, session.progress.total) : session.progress.bytes} /><span>{bytes(session.progress.bytes)} of {bytes(session.progress.total)} · SHA-256 integrity check</span></div>}
-              <button className="end-session" onClick={session.reset}>End session{session.sending ? ' & cancel transfer' : ''} <X size={13} /></button>
-            </div>
-            : role === 'receive' ? <>
-              <div className="section-divider" />
-              <div className="step-heading second-step"><span className="step-number">2</span><div><h2>{busy && session.code ? 'Your invitation is ready.' : 'One code. Two connected devices.'}</h2><p>{busy && session.code ? 'Ask the sender to scan this QR on the same site.' : 'Create a private QR code for your sender.'}</p></div></div>
-              {busy && session.code ? <>
-                <div className="qr-pairing"><div className="qr-code"><QRCodeSVG value={joinLink} size={148} level="M" marginSize={1} title="Scan to request permission to send files" /><span className="qr-center"><ArrowRight size={14} /></span></div><div className="qr-details"><span className="mini-label">YOUR PAIRING CODE</span><button className="pairing-code" aria-label="Copy pairing code" onClick={() => void copy(session.code)}>{session.code.slice(0, 5)}<br />{session.code.slice(5)} <Copy size={14} /></button><span className="expiry"><span className="status-dot" />Expires in {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}</span><button className="text-button" onClick={() => void copy(joinLink)}><Link2 size={14} /> Copy invite link</button></div></div>
-                {session.request ? <div className="pair-request"><strong>{session.request.name} wants to connect</strong><p>Compare this number on both devices: <b>{session.request.verification}</b>. Only approve the person you expect.</p><div className="button-pair"><button className="secondary" onClick={() => void session.approve(false)}>Decline</button><button className="primary" onClick={() => void session.approve(true)}>Allow connection <Check size={16} /></button></div></div> : <div className="waiting-status"><LoaderCircle size={17} className="spin" />{session.stage === 'connecting' ? 'Connecting your devices…' : 'Waiting for your sender…'}</div>}
-                {!session.relayAvailable && mode === 'internet' && <p className="setup-note">TURN isn’t configured on this server yet. Some mobile networks may not connect. See the deployment guide.</p>}
-                <button className="end-session" onClick={session.reset}>Cancel invitation <X size={13} /></button>
-              </> : <>
-                <div className="qr-placeholder"><div className="placeholder-qr"><QrCode size={63} strokeWidth={1.25} /><span><Plus size={13} /></span></div><div><strong>A scan away from sharing.</strong><p>Your private QR code will appear here.<br />Only people you approve can send.</p></div><Sparkles size={19} className="placeholder-sparkle" /></div>
-                <button className="primary full" disabled={!session.online || session.stage === 'creating'} onClick={() => void session.create(mode)}>{session.stage === 'creating' ? <LoaderCircle className="spin" size={19} /> : <QrCode size={19} />} Create receive code <ArrowRight size={18} /></button>
-                <p className="card-footnote"><LockKeyhole size={13} /> Private session · Code expires in 15 minutes</p>
-              </>}
-            </> : <>
-              <div className="section-divider" />
-              <div className="step-heading second-step"><span className="step-number">2</span><div><h2>{busy ? 'A quick hello before you share.' : 'Find your other half.'}</h2><p>{busy ? 'Compare the pair check on both devices.' : 'Scan the receiver’s QR code, or enter their code.'}</p></div></div>
-              {busy ? <div className="pending-approval"><span className="small-icon"><MonitorSmartphone size={26} /></span><span className="mini-label">PAIR CHECK</span><strong>{session.verification}</strong><p>{session.stage === 'connecting' ? 'Connecting securely…' : 'Waiting for the receiver to allow your connection.'}</p><LoaderCircle size={20} className="spin" /><button className="text-button" onClick={session.reset}>Cancel request</button></div> : <>
-                <button className="scan-button" onClick={() => setScanner(true)}><span><ScanLine size={23} /></span><div><strong>Scan a QR code</strong><small>Use your device’s camera</small></div><ArrowUpRight size={20} /></button>
-                <div className="or-divider"><span />or use a pairing code<span /></div>
-                <form onSubmit={event => { event.preventDefault(); void session.join(normalizeCode(inputCode), mode, deviceName); }}>
-                  <label className="field-label" htmlFor="pairing-input">Receiver’s code</label><div className="code-input-wrap"><QrCode size={18} /><input id="pairing-input" autoComplete="off" autoCapitalize="characters" spellCheck={false} placeholder="ABCDE FG234" maxLength={15} value={inputCode} onChange={event => setInputCode(event.target.value.toUpperCase())} /></div>
-                  <label className="field-label" htmlFor="device-name">Your device name <span>visible to the receiver</span></label><input className="name-input" id="device-name" maxLength={40} value={deviceName} onChange={event => setDeviceName(event.target.value)} required />
-                  <button type="submit" className="primary full" disabled={!session.online || !CODE_PATTERN.test(normalizeCode(inputCode))}>Request connection <ArrowRight size={18} /></button>
-                </form>
-                <p className="card-footnote"><ShieldCheck size={14} /> The receiver approves before you can send.</p>
-              </>}
-            </>}
-
-            {session.received.length > 0 && <div className="downloads"><div className="downloads-heading"><h3>Your received files <span>{session.received.length}</span></h3><button className="text-button" disabled={zipping || (connected && session.progress !== null && session.progress.phase !== 'done')} onClick={() => void downloadZip()}>{zipping ? <LoaderCircle className="spin" size={14} /> : <FileArchive size={14} />} Save all as ZIP</button></div><div className="file-list">{session.received.map((f, i) => <div className="file-row" key={`${f.url}-${i}`}><span className="file-type received-type"><Check size={19} /></span><div><strong title={f.path}>{f.path}</strong><span>{bytes(f.size)} · Verified</span></div><a href={f.url} download={f.name} className="icon-button" aria-label={`Download ${f.name}`}><Download size={18} /></a></div>)}</div><button className="end-session" onClick={session.clearReceived} disabled={zipping || (connected && session.progress !== null && session.progress.phase !== 'done')}>Clear downloads from this tab <X size={13} /></button></div>}
-          </div>
-          <div className="card-bottom"><ShieldCheck size={15} /><span>A private connection. A simple handoff.</span><span className="tiny-lock"><LockKeyhole size={12} /></span></div>
-        </div>
-      </section>
-
-      <section className="how-section" id="how-it-works"><div className="how-heading"><span className="eyebrow">LESS SETUP. MORE SHARING.</span><h2>Three little steps.<br />One less thing to worry about.</h2></div><div className="how-steps"><article><span className="how-number">01</span><div className="how-icon"><Wifi size={22} /></div><h3>Pick your connection</h3><p>Same Wi-Fi or miles apart?<br />Choose the option on both devices.</p></article><article><span className="how-number">02</span><div className="how-icon"><ScanLine size={22} /></div><h3>Scan & say hello</h3><p>The receiver creates a QR.<br />The sender scans. Both confirm.</p></article><article><span className="how-number">03</span><div className="how-icon"><Folder size={22} /></div><h3>Let your files fly</h3><p>Choose files or a whole project.<br />Accept, transfer, and save. Done.</p></article></div></section>
-      <section className="bottom-banner"><span className="banner-icon"><Globe2 size={25} /></span><p>Different devices. <strong>Same little magic.</strong></p><span>Photos, videos, documents, code. Make the handoff easy.</span><ArrowUpRight size={23} /></section>
-    </main>
-    <footer><Logo small /><span>Made for the things you want to pass along.</span><button onClick={() => setHelp(true)}><ShieldCheck size={14} /> Privacy & connection guide</button></footer>
-    {toast && <div className="toast" role="status"><Check size={17} />{toast}</div>}
-    {scanner && <QrScanner onScan={scanned} onClose={() => setScanner(false)} />}
-    {help && <div className="modal-backdrop" onClick={() => setHelp(false)}><section className="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title" onClick={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') setHelp(false); }}><button className="icon-button modal-close" onClick={() => setHelp(false)} aria-label="Close help" autoFocus><X size={20} /></button><span className="small-icon"><CircleHelp size={24} /></span><h2 id="help-title">A smoother little handoff.</h2><div className="help-items"><article><Wifi size={21} /><div><h3>Wi-Fi / hotspot</h3><p>Connect both devices to the same router or hotspot. Open the same site address on both. The app cannot enable Wi-Fi or select your physical network. Isolated guest Wi-Fi may block transfers.</p></div></article><article><Signal size={21} /><div><h3>Mobile internet</h3><p>Works across networks using WebRTC. The server operator should configure TURN for networks that block direct connections. Internet data charges can apply.</p></div></article><article><Bluetooth size={21} /><div><h3>Bluetooth</h3><p>General browser-to-browser Bluetooth file transfer is unavailable. Use Wi-Fi / hotspot here, or native Bluetooth sharing supported by your operating system.</p></div></article><article><LockKeyhole size={21} /><div><h3>Your files & privacy</h3><p>File bytes travel in encrypted WebRTC channels. TURN may relay encrypted traffic. The server handles pairing metadata, not file storage. Pair only with someone you trust and save downloads before closing the tab.</p></div></article><article><Folder size={21} /><div><h3>Sharing a project</h3><p>Choose a folder in a supported browser, or ZIP it first. Folder paths are preserved in “Save all as ZIP.” Limit: 200 files, 256 MB per file, 512 MB per batch. Files use browser memory; smaller batches work better on phones.</p></div></article></div><button className="primary full" onClick={() => setHelp(false)}>Got it <Check size={17} /></button></section></div>}
-  </>;
+  return <><header className="site-header"><a className="brand" href="/"><span className="brand-icon"><Printer size={22} /></span>droply<span className="brand-tag">PRINT</span></a><div className="role-tabs" role="tablist" aria-label="Choose your role"><button role="tab" aria-selected={role === 'customer'} onClick={() => { setRole('customer'); setError(''); }}>Customer</button><button role="tab" aria-selected={role === 'shop'} onClick={() => { setRole('shop'); setError(''); }}>Shop dashboard</button></div><span className="header-note"><ShieldCheck size={15} /> Permission comes first</span></header>
+  <main className={role === 'shop' && owned ? 'dashboard-main' : ''}>
+    {error && <div className="alert" role="alert"><span>{error}</span><button aria-label="Dismiss error" className="icon-button" onClick={() => setError('')}><X size={16} /></button></div>}
+    {role === 'customer' ? <div className="customer-layout"><section className="intro"><div className="eyebrow"><span /> A SMALLER QUEUE. A BETTER DAY.</div><h1>Your file.<br />Their printer.<br /><em>Just like that.</em></h1><p>Skip the cables, messages and crowded counter. Send your document straight to your print shop.</p><div className="intro-steps">{[['01', 'Scan the shop QR'], ['02', 'Choose how to print'], ['03', 'Collect when it’s ready']].map(([n, title]) => <div key={n}><span>{n}</span>{title}<Check size={15} /></div>)}</div><div className="privacy-blurb"><ShieldCheck size={25} /><p><strong>Your document. Your permission.</strong><span>Original downloads stay locked unless you allow editing. Server copies are removed after completion.</span></p></div></section>
+    <section className="customer-card"><div className="card-kicker"><span>{shop?.name || 'YOUR NEXT PRINT STARTS HERE'}</span><span className="secure-dot"><LockKeyhole size={12} /> Private session</span></div><div className="stepper">{['Upload', 'Settings', 'Track'].map((name, i) => <div className={step >= i + 1 ? 'current' : ''} key={name}><span>{step > i + 1 ? <Check size={13} /> : `0${i + 1}`}</span>{name}</div>)}</div>
+    {!shop ? <div className="card-body"><div className="small-icon"><QrCode /></div><h2>Meet your print shop.</h2><p className="muted">Scan the QR at the counter, or enter the shop code. Your file goes only to this shop.</p><button className="primary full" onClick={() => setScanner(true)}><QrCode size={17} /> Scan shop QR</button><div className="or-divider">or use a code</div><form onSubmit={e => { e.preventDefault(); void perform(async () => { setShop(await api<Shop>(`shops/${code.trim().toUpperCase()}`)); }); }}><label className="field-label" htmlFor="shop-code">Shop code</label><input id="shop-code" autoComplete="off" placeholder="e.g. 6AF01B7C20" value={code} onChange={e => setCode(e.target.value.toUpperCase())} maxLength={10} required /><button className="secondary full" disabled={busy || code.trim().length !== 10}>Connect to shop <ArrowRight size={16} /></button></form></div>
+    : !job ? <div className="card-body"><h2>Upload your file</h2><p className="muted">One document, sent only to <strong>{shop.name}</strong>.</p><input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label="Choose print file" onChange={e => setFile(e.target.files?.[0] || null)} /><button className={`upload-zone ${file ? 'has-file' : ''}`} onClick={() => input.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); setFile(e.dataTransfer.files[0] || null); }}><span className="upload-icon">{file ? <FileText /> : <Upload />}</span><strong>{file ? file.name : 'Add a document'}</strong><span>{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB · Click to change` : 'Choose a file or drop it here'}</span><small>PDF, Word (.docx) or image · up to 20 MB</small></button><div className="soft-note"><LockKeyhole size={17} /><p>Use HTTPS for encrypted uploads. Original downloads require your permission.</p></div><button className="primary full" disabled={!file || busy} onClick={() => void perform(async () => { const form = new FormData(); form.set('file', file!); const next = await api<Job>(`shops/${shop.code}/jobs`, undefined, form); setJob(next); setColour('bw'); setSides('single'); setRange('all'); setCopies(1); setAllowEdit(false); })}>{busy ? 'Uploading & checking pages…' : 'Continue'}<ArrowRight size={17} /></button><button className="text-button" onClick={() => { setShop(null); setFile(null); history.replaceState(null, '', location.pathname); }}>Change shop</button></div>
+    : job.status === 'draft' ? <div className="card-body"><h2>Make it your print.</h2><p className="muted file-summary"><FileText size={17} />{job.name}<span>{job.pages} {job.pages === 1 ? 'page' : 'pages'} detected</span></p><fieldset><legend>Colour</legend><div className="segmented"><button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>Black & white</button><button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>Colour</button></div></fieldset><fieldset><legend>Sides</legend><div className="segmented"><button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>Single sided</button><button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>Double sided</button></div></fieldset><div className="settings-row"><label>Pages<input aria-label="Page range" value={range} placeholder="all or 1-3, 5" onChange={e => setRange(e.target.value)} /></label><label>Copies<input aria-label="Copies" type="number" min="1" max="20" value={copies} onChange={e => setCopies(Number(e.target.value))} /></label></div>{!estimatedPages && <p className="field-error">Use “all” or a valid range, for example 1-3, 5.</p>}<Permission allowed={allowEdit} onChange={setAllowEdit} /><div className="cost-row"><span>Estimated cost<small>{money(colour === 'bw' ? shop.bw : shop.colour)} / printed page</small></span><strong>{money(estimated)}</strong></div><button className="primary full" disabled={busy || !estimatedPages || copies < 1 || copies > 20 || copies * estimatedPages > 200} onClick={() => void perform(async () => { updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides, range, copies, allowEdit })); })}>Send to shop <ArrowRight size={17} /></button><button className="text-button" disabled={busy} onClick={() => void perform(async () => { await api(`jobs/${job.id}/action`, job.token, { action: 'cancel' }); setJob(null); setFile(null); })}>Choose another file</button></div>
+    : <div className="card-body tracking"><div className={`status-symbol ${job.status === 'ready' ? 'done' : ''}`}>{job.status === 'ready' ? <Check size={26} /> : <Printer size={26} />}</div><h2>{job.status === 'pending' ? 'Waiting for approval' : labels[job.status]}</h2><p className="muted">{job.status === 'ready' ? 'Your print is ready. Pick it up at the counter.' : job.status === 'printing' ? 'The shop has approved your request.' : active(job) ? 'You can leave this screen open for live updates.' : 'Your server copy has been removed.'}</p><div className="collection-code"><span>Your collection code</span><strong>{job.code}</strong><small>Show this at the counter</small></div>{['pending', 'printing', 'ready'].includes(job.status) && <ol className="timeline">{['File sent', 'Operator approval', 'Printing', 'Ready to collect'].map((title, i) => { const phase = job.status === 'ready' ? 4 : job.status === 'printing' ? 3 : 1; return <li className={i < phase ? 'complete' : ''} key={title}><span>{i < phase ? <Check size={12} /> : i + 1}</span>{title}<small>{i < phase ? 'Done' : i === phase ? 'Now' : 'Next'}</small></li>; })}</ol>}<div className="tracking-file"><FileText size={17} /><span>{job.name}<small>{job.pages} pages · {job.settings.colour === 'bw' ? 'B&W' : 'Colour'} · {job.settings.copies} {job.settings.copies === 1 ? 'copy' : 'copies'}</small></span><strong>{money(job.total)}</strong></div>{active(job) && <Permission allowed={job.allowEdit} disabled={busy} onChange={value => void changePermission(value)} />}<div className="soft-note"><ShieldCheck size={18} /><p>{active(job) ? 'File removed from the server when the shop confirms printing, or if rejected or cancelled.' : 'Server file deleted. Downloads previously allowed by you must be deleted by the shop.'}</p></div>{job.status === 'pending' ? <button className="secondary full danger-text" disabled={busy} onClick={() => void perform(async () => updateJob(await api<Job>(`jobs/${job.id}/action`, job.token, { action: 'cancel' })))}>Cancel request</button> : !active(job) ? <button className="primary full" onClick={() => { setJob(null); setFile(null); }}>Print another file <ArrowRight size={17} /></button> : null}</div>}
+    <div className="card-footer"><ShieldCheck size={14} /> A little less waiting. A little more privacy.</div></section></div>
+    : !owned ? <div className="setup-wrap"><div className="eyebrow">YOUR COUNTER, WITHOUT THE CROWD</div><h1>A print queue.<br /><em>Made simple.</em></h1><p className="muted">Open your shop on this computer. Customers scan, upload and wait for your approval.</p><section className="setup-card"><h2>Open your print counter</h2><form onSubmit={e => { e.preventDefault(); void perform(async () => { const result = await api<Shop>('shops', undefined, { name: shopName, bw: Number(bw), colour: Number(colourPrice) }); seen.current.clear(); setOwned(result); }); }}><label>Shop name<input value={shopName} onChange={e => setShopName(e.target.value)} placeholder="e.g. Campus Print Corner" maxLength={60} required /></label><div className="settings-row"><label>B&W / page (৳)<input type="number" min="0" max="1000" step="0.01" value={bw} onChange={e => setBw(e.target.value)} required /></label><label>Colour / page (৳)<input type="number" min="0" max="1000" step="0.01" value={colourPrice} onChange={e => setColourPrice(e.target.value)} required /></label></div><button className="primary full" disabled={busy}>Open shop & create QR <QrCode size={18} /></button></form><p className="fine-print"><LockKeyhole size={13} /> This tab holds your private operator key. Keep it open and don’t share this browser session.</p></section></div>
+    : <><div className="dashboard-heading"><div><div className="eyebrow">YOUR PRINT COUNTER</div><h1>{owned.name}</h1><p className="muted">Approve each request. Keep your counter moving.</p></div><div className="dashboard-tools"><button className="secondary" onClick={() => void perform(async () => { if (!('Notification' in window)) throw new Error('Desktop notifications are unavailable in this browser.'); const permission = await Notification.requestPermission(); setNotification(permission === 'granted'); if (permission !== 'granted') setNotice('Desktop notifications are blocked. New requests still appear here.'); })}><Bell size={16} />{notification ? 'Notifications on' : 'Enable notifications'}</button><button className="text-button" disabled={busy} onClick={() => void perform(async () => { await api(`shops/${owned.code}`, owned.token, undefined, 'DELETE'); setOwned(null); setJobs([]); sessionStorage.removeItem('droply-shop'); })}>Close counter</button></div></div><div className="dashboard-grid"><aside className="queue-panel"><div className="queue-heading"><h2>Print requests</h2><span>{pending} new</span></div><div className="queue-list">{jobs.length ? [...jobs].reverse().map(item => <button className={`queue-item ${picked?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelected(item.id)}><div><strong>{item.code}</strong><span className={`status-dot ${item.status}`} /></div><p>{item.pages} pages · {item.settings.colour === 'bw' ? 'B&W' : 'Colour'} · {item.settings.copies}×</p><span className={`status-label ${item.status}`}>{labels[item.status]}</span></button>) : <div className="empty-queue"><Printer size={29} /><strong>All quiet at the counter.</strong><p>New requests appear here automatically.</p></div>}</div><div className="shop-qr"><div className="qr-heading"><QrCode size={16} /><strong>Scan to print</strong></div>{invite && <div className="qr-code"><QRCodeSVG value={invite} size={144} level="M" marginSize={2} /></div>}<strong className="shop-code">{owned.code}</strong><p>This code works only for your shop.<br />Expires in 8 hours.</p><button className="text-button" onClick={() => void perform(async () => { await navigator.clipboard.writeText(invite); setNotice('Customer link copied.'); })}>Copy customer link <ArrowRight size={13} /></button></div></aside><section className="workspace"><div className={`notification-banner ${notice ? '' : 'quiet'}`} role="status"><Bell size={17} />{notice || 'Your counter is open. Waiting for the next print.'}{notice && <button className="icon-button" aria-label="Dismiss notification" onClick={() => setNotice('')}><X size={15} /></button>}</div>{picked && ['pending', 'printing'].includes(picked.status) ? <div className="request-workspace"><Preview key={picked.id} job={picked} secret={owned.token!} /><div className="request-details"><section className="detail-card"><div className="detail-title"><h2>{picked.code}</h2><span className={`status-label ${picked.status}`}>{labels[picked.status]}</span></div><dl><div><dt>File</dt><dd>{picked.name}</dd></div><div><dt>Pages</dt><dd>{picked.pages}</dd></div><div><dt>Colour</dt><dd>{picked.settings.colour === 'bw' ? 'Black & white' : 'Colour'}</dd></div><div><dt>Sides</dt><dd>{picked.settings.sides === 'single' ? 'Single' : 'Double'}</dd></div><div><dt>Page range</dt><dd>{picked.settings.range === 'all' ? 'All pages' : picked.settings.range}</dd></div><div><dt>Copies</dt><dd>{picked.settings.copies}</dd></div><div className="total-detail"><dt>Estimated cost</dt><dd>{money(picked.total)}</dd></div></dl></section><section className={`edit-card ${picked.allowEdit ? 'enabled' : ''}`}><span className="edit-icon">{picked.allowEdit ? <Download size={20} /> : <LockKeyhole size={20} />}</span><strong>{picked.allowEdit ? 'Editing allowed by customer' : 'Original file is locked'}</strong><p>{picked.allowEdit ? 'Download the original, then rotate, crop or edit it in any app. Print the edited file from that app.' : 'The customer needs to enable editing before you can download the original.'}</p><button className="secondary full" disabled={!picked.allowEdit || busy} onClick={() => void download(picked)}><Download size={16} /> Edit file · download</button></section><div className="print-actions">{picked.status === 'pending' ? <><button className="primary full" disabled={busy} onClick={() => void shopAction(picked, 'approve')}><Printer size={18} /> Approve and print</button><button className="secondary full danger-text" disabled={busy} onClick={() => void shopAction(picked, 'reject')}>Reject request</button></> : <><button className="primary full" disabled={busy} onClick={() => void shopAction(picked, 'complete')}><Check size={18} /> Mark printed & ready</button><button className="secondary full" onClick={() => window.open(`/print/${picked.id}`, '_blank')}>Reopen print window</button></>}<p className="fine-print">Confirm paper, copies and {picked.settings.sides === 'double' ? 'double-sided' : 'single-sided'} settings in the print dialog. Mark ready only after printing succeeds.</p><p className="fine-print"><ShieldCheck size={15} /> Server file deleted on completion or rejection. Browser printing can’t prevent screenshots or Save as PDF. Delete any original you downloaded.</p></div></div></div> : <div className="workspace-empty"><span><Printer size={40} /></span><h2>{picked ? labels[picked.status] : 'A clear counter. A fresh start.'}</h2><p>{picked ? `Request ${picked.code} is closed. Its server file has been removed.` : 'Share the shop QR with your customers. Select a request here to preview, approve and print.'}</p><div className="empty-features"><span><ShieldCheck size={17} /> Permission protected</span><span><Check size={17} /> Approve before printing</span></div></div>}</section></div></>}
+  </main><footer><span className="footer-brand">droply<span> / PRINT</span></span><span>Less sharing. More printing.</span><span><LockKeyhole size={12} /> Your permission is part of the process.</span></footer>{scanner && <QrScanner onClose={() => setScanner(false)} onScan={value => { setScanner(false); let scanned = value; try { const parsed = new URL(value); if (parsed.origin !== location.origin) throw new Error(); scanned = new URLSearchParams(parsed.hash.slice(1)).get('shop') || ''; } catch { if (!/^[A-F0-9]{10}$/i.test(value)) { setError('Scan a shop QR from this website.'); return; } } setCode(scanned); void perform(async () => setShop(await api<Shop>(`shops/${scanned.toUpperCase()}`))); }} />}</>;
 }

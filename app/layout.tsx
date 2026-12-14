@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Droply — a little closer, a lot easier.',
-  description: 'Send files and whole projects between devices. Pair with a QR code, approve the connection, and share over Wi-Fi or the internet.',
+  title: 'Droply · Scan. Send. Print.',
+  description: 'Scan your print shop QR, upload a document, choose print settings and track approval. Original downloads require customer permission.',
   applicationName: 'Droply',
   icons: { icon: '/icon.svg' },
 };

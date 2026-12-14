@@ -11,7 +11,7 @@ RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 FROM node:24-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3001 HOSTNAME=0.0.0.0
-RUN addgroup -S -g 1001 droply && adduser -S -u 1001 -G droply droply
+RUN apk add --no-cache poppler-utils libreoffice-writer font-noto font-noto-bengali && addgroup -S -g 1001 droply && adduser -S -u 1001 -G droply droply
 COPY --from=builder --chown=droply:droply /app/.next ./.next
 COPY --from=builder --chown=droply:droply /app/node_modules ./node_modules
 COPY --from=builder --chown=droply:droply /app/public ./public

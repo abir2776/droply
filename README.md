@@ -1,54 +1,44 @@
-# Droply — QR-paired file & project sharing
+# Droply — a dedicated print counter
 
-A complete Next.js / React / TypeScript app with a Node.js + Socket.IO backend. Inspired by the sample’s scan-to-start flow; it has no dependency on PrintQ or its exported HTML. You can remove the sample folder without affecting this app.
+Customers scan a shop QR, upload one document, choose print settings and send a request. The shop computer receives a live queue notification. **Approve and print** opens the browser print dialog. **Edit file · download** is available only when the customer explicitly enables editing. Downloads are blocked by the server when permission is off, including direct requests to the original-file URL.
 
-The receiver opens the site, chooses a connection and creates a QR code. The sender opens the same site, chooses the same connection, and scans the QR or enters its 10-character code. The receiver compares the six-digit pair check and approves the sender. The sender selects files or a project folder, and the receiver accepts each batch before transfer begins.
+The customer flow and shop dashboard follow the supplied PrintQ reference. Editing uses an external app, as requested: the operator downloads the original and opens it in Word, an image editor or another app. There is no built-in document editor.
 
-## What works
+## Use it
 
-| Connection | Behavior |
-| --- | --- |
-| Wi-Fi / hotspot | WebRTC with local ICE candidates only. Both devices need a reachable shared network. The website cannot enable a hotspot or choose an adapter. |
-| Mobile internet | WebRTC across networks, with public STUN and optional authenticated TURN fallback. Configure TURN for deployment; STUN alone does not work on every network. |
-| Bluetooth | Displays an honest compatibility explanation and Wi-Fi alternative. General browser-to-browser Bluetooth file sharing is not supported by Web Bluetooth. Use native OS sharing where supported. |
+1. On the shop computer, choose **Shop dashboard**, enter the shop name and prices per printed page in taka, then open the counter.
+2. Display the shop QR. Enable desktop notifications if desired; the visible queue and browser title update automatically about every two seconds while the dashboard is open. Browser background throttling can delay updates. Keep the counter open.
+3. The customer scans the QR or enters the shop code, uploads a PDF, DOCX or image, then selects colour, sides, pages and copies. Page counts are detected on the server. The estimate is printed pages × copies × the shop's colour/B&W rate; duplex does not halve the price.
+4. **Allow shop to edit & download** starts off. The customer can enable or revoke it on the tracking screen while the request is active. Original downloads never start automatically.
+5. The shop selects a request and previews rendered pages. **Approve and print** opens a print window with the requested range, copies and grayscale treatment. Allow site pop-ups. Choose **1 copy / All pages** in the browser dialog, because copies and page ranges are already applied. Select the requested duplex option and check printer colour, paper size and scaling manually.
+6. After physical printing succeeds, choose **Mark printed & ready**. This updates the customer's tracking screen and deletes the server files. Rejecting, cancelling or expiring a request also deletes them. If an original was downloaded for editing, print the edited document from that external app and then mark the request ready.
 
-Features: camera QR scanning, manual codes, invite links, receiver permission, batch permission, drag and drop, multiple files, folder picker, directory-preserving ZIP downloads, live progress, SHA-256 verification, individual downloads, empty files, responsive UI, expiring sessions, rate limits, origin checks, and connection error recovery.
+Supported: PDF, Word **.docx**, PNG, JPG/JPEG and WebP. Limits: **20 MB per file, 100 source pages, 20 copies, 200 output pages including copies**. Legacy .doc, folders and general file sharing are not exposed in this print app. PDF pages are rasterized up to 2480 pixels on the longest edge; images up to 1600 pixels. Use the preview to check quality. Word conversion may change layout or substitute fonts; PDF is preferable when exact layout matters. A4 print layout is the default.
 
-Limits: **200 files, 256 MB per file, 512 MB per batch**. Very long paths may require a smaller batch. Files are buffered in browser memory; phones may need smaller batches. Save downloads before closing or refreshing. There is no resume after disconnect, background transfer, permanent cloud storage, account system, or offline Bluetooth implementation. ZIP a project before sharing to send more than 200 files. Exclude secrets, `.env`, credentials, and dependency/build folders from your project before choosing it.
+## Privacy and lifecycle
 
-## Run locally with Docker
+- Files are held in a private temporary directory outside `public/`. They are uploaded to the application server, not sent peer to peer. Use **trusted HTTPS** in production to encrypt uploads and downloads.
+- The shop QR is a public upload capability for that shop. It does not contain the private operator key. The operator key is stored in the shop tab's `sessionStorage`; each customer request has its own private key. They survive a refresh in the same tab. There are no accounts or permanent shop identities. Do not share the shop browser profile or duplicate its operator session with untrusted people.
+- Only the matching operator can request rendered previews or print pages. The original download endpoint also checks the customer's current permission on every request. Customers cannot grant permission to another shop.
+- A draft expires after 15 minutes. A submitted request expires after one hour, including time spent printing. A shop code lasts eight hours. Expired files are swept about every 30 seconds and are inaccessible through the job endpoints once expired. Closing a counter expires all its active requests. Refresh preserves the tab's keys; closing a customer tab does not immediately cancel a request.
+- Completion, rejection and cancellation delete original, converted and rendered files from the server. Terminal status metadata stays for up to an hour. The print window drops its rendered pages after it observes the closed status. API/file responses use `Cache-Control: no-store`.
+- **A web app cannot prevent screenshots, browser Save as PDF, OS print spooling, or a user saving rendered page images.** This app protects original-file downloads; it does not provide DRM or guarantee removal of printer/OS/browser copies. Previously permitted downloads cannot be remotely revoked or deleted: the operator must delete them. Printing is manually confirmed because browsers cannot reliably report physical printer success.
+- Sessions and keys exist in memory. A server restart loses the queue; leftover files for this app's port are cleared on the next start. Normal shutdown also removes the temporary directory. The Docker configuration stores `/tmp` in bounded memory-backed storage and limits container memory/processes. No user document volume should be mounted or backed up.
+- This is a single-process deployment with bounded uploads, render/conversion timeouts and per-IP request limits. For an internet-facing service, isolate the converter service from sensitive hosts and restrict its network access. File parsers operate on untrusted uploads. The included container is non-root and drops Linux capabilities; it is not a complete hostile-document sandbox.
 
-Install [Docker Engine and the Compose plugin](https://docs.docker.com/engine/install/) or Docker Desktop first.
+## Run locally
 
-```bash
-cd droply
-cp .env.example .env
-docker compose up --build -d
-docker compose logs -f app
-```
-
-Open **http://localhost:3001**. Use two tabs/windows to test Receive and Send. `localhost` points to each device itself: a QR generated there is for local testing, not another phone.
-
-```bash
-docker compose ps
-curl http://localhost:3001/api/health
-docker compose down
-```
-
-The health endpoint returns `{"status":"ok","service":"droply"}`. The app binds to loopback by default. Avoid changing `BIND_ADDRESS` for production; Caddy proxies internally.
-
-For two real devices, use a common **HTTPS domain**, following the live guide below. Camera access and cryptographic verification need a secure context (HTTPS, or localhost). Plain `http://192.168.x.x` is insufficient for this app. A locally trusted HTTPS certificate can work on a private LAN if every device trusts it; otherwise use the public deployment. Both devices must use the exact same origin, including protocol and port. LAN mode can transfer files locally, but the loaded site and pairing server must remain reachable. Guest Wi-Fi client isolation, VPNs, firewalls, and mDNS filtering may block local WebRTC.
-
-## Run locally without Docker
-
-Install Node.js **24 LTS** (or newer supported LTS) and npm.
+Install Node.js 24 LTS or later, Poppler (`pdfinfo`, `pdftoppm`) and LibreOffice Writer. On Ubuntu/Debian:
 
 ```bash
+sudo apt-get install poppler-utils libreoffice-writer fonts-noto-core
 cd droply
 cp .env.example .env
 npm ci
 npm run dev
 ```
+
+Open **http://localhost:3001**. Test shop and customer in separate browser contexts/profiles, or separate tabs with their roles selected. Phone and computer must use the same reachable HTTPS origin; `localhost` on a phone points to the phone itself. Camera scanning and desktop notifications need a secure browser context; manual codes are the fallback.
 
 For production-style testing:
 
@@ -57,138 +47,88 @@ npm run build
 npm start
 ```
 
-`npm start` uses the custom Node server. `next start` does **not** start the signaling backend.
+`npm start` runs the custom Node HTTP backend. Do not use `next start` or static/serverless hosting for this version. `GET /api/health` returns `{"status":"ok","service":"droply"}`.
 
-## Make it live: Linux VPS + domain + Docker
+## Docker and HTTPS deployment
 
-Use an Ubuntu/Debian Linux VPS with a public IP, a domain you control, and adequate bandwidth. A small server with 2 GB RAM is a reasonable starting point; the image build may need more memory or swap. This app needs a long-running Node process and WebSockets. Static hosting and a standard Vercel serverless deployment cannot run the included Socket.IO server. A single Docker host is the simplest deployment for this version.
-
-### 1. Prepare the server
-
-Install Docker Engine and Compose using the [official guide for your OS](https://docs.docker.com/engine/install/ubuntu/). Keep SSH access available. In your provider firewall/security group, allow:
-
-| Port | Purpose |
-| --- | --- |
-| TCP 22 (or your SSH port) | Server administration; restrict to your IP when possible |
-| TCP 80, TCP 443 | Website, certificate issuance, HTTPS / WebSockets |
-| UDP 443 (optional) | Caddy HTTP/3 |
-| TCP + UDP 3478 | TURN client connections when enabling the TURN profile |
-| UDP 49160–49200 | TURN relay allocations when enabling the TURN profile |
-
-Apply equivalent rules in your OS firewall. Do not expose port 3001 publicly. Docker-published ports may bypass UFW rules; use your provider firewall as well.
-
-### 2. Set DNS
-
-Create DNS records at your domain provider:
-
-```text
-A  share.example.com  -> YOUR_SERVER_PUBLIC_IPV4
-A  turn.example.com   -> YOUR_SERVER_PUBLIC_IPV4
-```
-
-Replace these examples with your own domain. For this basic setup, use DNS-only records (no CDN proxy), especially for TURN. Only add AAAA records if IPv6 is fully configured. Wait until both names resolve to your server.
-
-### 3. Copy the app
-
-Upload this `droply` directory to the server, excluding `node_modules`, `.next`, test outputs and local `.env` secrets. Alternatively, push it to your private Git repository and clone it on the VPS. For example, from this computer:
+The Docker image includes Poppler, LibreOffice Writer, and Noto fonts. Docker is not required for local Node development.
 
 ```bash
-rsync -av --exclude=node_modules --exclude=.next --exclude=.env \
-  --exclude=test-results --exclude=playwright-report \
-  ./droply/ YOUR_SSH_USER@YOUR_SERVER_IP:~/droply/
-ssh YOUR_SSH_USER@YOUR_SERVER_IP
-cd ~/droply
 cp .env.example .env
-openssl rand -hex 32
-nano .env
+docker compose up --build -d
+docker compose logs -f app
 ```
 
-Set these values, using the generated random string as `TURN_SECRET`:
-
-```dotenv
-DOMAIN=share.example.com
-APP_ORIGIN=https://share.example.com
-BIND_ADDRESS=127.0.0.1
-TRUST_PROXY=true
-TURN_HOST=turn.example.com
-TURN_SECRET=PASTE_YOUR_RANDOM_SECRET_HERE
-TURN_EXTERNAL_IP=
-FORCE_TURN=false
-```
-
-Keep `.env` private (`chmod 600 .env`). The production Compose override derives `APP_ORIGIN` from `DOMAIN`. The origin must match the browser URL exactly, with no trailing slash. Set `TRUST_PROXY=true` only when the app is protected behind Caddy and its direct port remains private. Caddy supplies the real client address for rate limiting.
-
-If the VPS has a public IP directly assigned to its interface, leave `TURN_EXTERNAL_IP` empty. If a cloud provider maps a public IP to a private interface, set `TURN_EXTERNAL_IP=PUBLIC_IPV4/PRIVATE_IPV4`. Coturn needs the mapping and direct port forwarding for 3478 and the relay range. The supplied TURN deployment uses Linux host networking, not Docker Desktop networking. If you need more complex networking, use a managed TURN service and adapt `makeIceConfig` in `server/signaling.mjs` to its credential scheme.
-
-### 4. Start HTTPS and TURN
+Set `DOMAIN` to your domain and point its DNS A record at the VPS. Open ports TCP 80/443 (UDP 443 optional). Keep the app port 3001 on loopback and let Caddy terminate HTTPS. Set `TRUST_PROXY=true` only behind your trusted reverse proxy; it enables use of the first `X-Forwarded-For` address for rate limits.
 
 ```bash
-docker compose -f compose.yaml -f compose.production.yaml --profile turn config --quiet
-docker compose -f compose.yaml -f compose.production.yaml --profile turn up --build -d
-docker compose -f compose.yaml -f compose.production.yaml --profile turn ps
-docker compose -f compose.yaml -f compose.production.yaml --profile turn logs -f
+docker compose -f compose.yaml -f compose.production.yaml config --quiet
+docker compose -f compose.yaml -f compose.production.yaml up --build -d
+docker compose -f compose.yaml -f compose.production.yaml logs -f
 ```
 
-Visit **https://share.example.com**. Caddy requests a public TLS certificate, redirects HTTP to HTTPS, renews certificates, and proxies WebSockets. DNS must resolve correctly and ports 80/443 must be reachable. Certificate state persists in Docker volumes. [Caddy HTTPS requirements](https://caddyserver.com/docs/automatic-https)
+Open `https://YOUR_DOMAIN`. No WebRTC, STUN or TURN service is needed by the print flow. Legacy TURN settings/profile and old transfer helper modules remain for compatibility with the earlier source, but the app server no longer exposes the old signaling service.
 
-The TURN server issues relay allocations only for authenticated clients. The app generates two-hour HMAC credentials after a receiver approves pairing; it never sends `TURN_SECRET` to the browser. The supplied relay has allocation/bandwidth limits and blocks private, loopback and multicast peer ranges. Monitor usage and adjust quotas for your needs. Browser file data remains WebRTC-encrypted while relayed. Basic TURN uses UDP/TCP 3478; networks allowing only TLS 443 may still block it. For such networks, configure a TURN-over-TLS service on a separate IP/domain and add its `turns:` URL and credentials in `makeIceConfig`.
+After updating the source, rebuild and recreate the app with the same Compose command. This cancels existing sessions. `docker compose down` stops local services; omit `-v` to retain Caddy certificate volumes when using production Compose.
 
-To run the website without TURN temporarily, leave `TURN_HOST` and `TURN_SECRET` empty and omit `--profile turn`. Wi-Fi remains available; mobile internet becomes best effort.
+## Architecture
 
-### 5. Verify on actual devices
+- `app/page.tsx`: QR/code entry, upload, settings, tracking and the live operator dashboard.
+- `app/print/[id]/page.tsx`: authenticated rendered-page printing with no original document URL.
+- `server/print-queue.mjs`: capability authentication, permission enforcement, conversion, rendering, job transitions, limits and deletion.
+- `lib/print-client.ts`: typed client API and page-range helpers.
+- `server.mjs`: Next.js custom server and print API.
+- `components/qr-scanner.tsx`: camera scan and manual-code fallback.
+- `Dockerfile`, `compose*.yaml`, `deploy/`: non-root container, temporary storage, HTTPS and proxy settings.
 
-1. Open the HTTPS site on a computer and phone. Test Wi-Fi with both on a normal shared router/hotspot. Select Wi-Fi on both devices.
-2. Receiver: create a code. Sender: scan it within the site's Send tab, or use the phone camera to open the invite link. Confirm the connection mode, request access, compare the pair check, and approve.
-3. Choose text, an image, an empty file, and a project folder; accept on the receiver. Check progress, integrity confirmation, individual downloads and the project ZIP.
-4. Put the phone on mobile data and select Mobile internet on both. Verify across networks.
-5. To prove TURN works, temporarily set `FORCE_TURN=true`, recreate the app with the same Compose command, and open a **new** Mobile internet session. It should transfer with a relay candidate in `chrome://webrtc-internals`. Restore `FORCE_TURN=false` afterward. This requires real public TURN infrastructure; local browser tests alone cannot prove cross-network connectivity.
-6. Decline a connection and a file batch, test a wrong/expired code, and disconnect a device. Expect a clear error and start a new session to retry.
-
-## Update, logs and shutdown
-
-After uploading changes, run the same production Compose command with `up --build -d`. Existing sessions close during an app restart; users must pair again. Certificate volumes survive updates.
+## Verify
 
 ```bash
-docker compose -f compose.yaml -f compose.production.yaml --profile turn logs --tail=100 app
-docker compose -f compose.yaml -f compose.production.yaml --profile turn logs --tail=100 turn
-docker compose -f compose.yaml -f compose.production.yaml --profile turn down
-```
-
-Do not add `-v` to `down` unless you intend to remove Caddy certificate volumes. No user files or session database need backups; rooms live in memory and expire (15 minutes waiting, 60 minutes after approval). Back up private environment settings and Caddy volumes as appropriate.
-
-## Architecture and privacy
-
-```text
-Receiver (Next.js UI) <-- HTTPS / Socket.IO --> Node signaling <-- HTTPS / Socket.IO --> Sender
-                      <-- encrypted WebRTC data channel; direct or TURN relay -->
-```
-
-- `app/page.tsx`, `app/globals.css`: responsive frontend and transfer flow.
-- `components/qr-scanner.tsx`: camera-based QR scanner with manual-code fallback.
-- `server.mjs`, `server/signaling.mjs`: same-origin signaling, expiring rooms, approval, limits, temporary TURN credentials, health endpoint.
-- `lib/use-session.ts`: socket/WebRTC negotiation and connection lifecycle.
-- `lib/transfer.ts`, `lib/protocol.mjs`: validated manifests, 16 KB ordered chunks, backpressure, file integrity, transfer acknowledgements and limits.
-- `Dockerfile`, `compose*.yaml`, `deploy/`: non-root app container, reverse proxy, HTTPS and optional TURN.
-
-File bytes and filenames are sent over the WebRTC channel, not persisted by the app backend. The signaling server handles room codes, device names, network negotiation metadata and IP addresses; the TURN operator can observe network metadata and encrypted traffic. Invite links put the code in the URL fragment to keep it out of normal HTTP request logs. A pairing code grants permission to **request** a connection, so keep it private and verify the sender. There is no identity authentication beyond approval and the visible pair check. Serve through trusted HTTPS infrastructure and keep dependencies updated.
-
-The current backend is a **single-instance** design. Do not scale app replicas without adding a shared room store, cross-instance Socket.IO messaging, compatible routing, and distributed rate limits. A database is intentionally unnecessary for temporary device pairing. Public services with heavy traffic also need edge-level connection/abuse controls and TURN egress monitoring.
-
-## Tests
-
-```bash
-npm ci
 npm run typecheck
 npm test
 npm run build
 npm run test:e2e
 ```
 
-The E2E suite starts a production server on port 3200 and uses local Chrome by default (`/opt/google/chrome/chrome`). On other machines set `CHROME_PATH` to your installed Chrome/Chromium binary. Alternatively install Playwright Chromium (`npx playwright install chromium`) and remove the explicit `executablePath` from `playwright.config.ts` to use it. Run the tests on a machine that permits browser processes and local UDP/WebSocket connections.
-
-Tests cover manifest/path validation, limits, room expiry, approval, mode mismatch, rate limits, TURN credential generation, real browser-to-browser binary and empty-file transfers, downloaded byte equality, folder ZIP paths, decline/retry, mobile layout and manual camera fallback. Actual phone cameras, browser combinations, Docker image execution, public DNS/HTTPS and public TURN need deployment-side verification.
+Playwright uses `/opt/google/chrome/chrome` by default. Set `CHROME_PATH` to a local Chrome/Chromium binary if needed. Tests need permission to bind loopback ports and launch Chrome. Backend tests cover real PDF/image rendering, DOCX conversion, permissions/revocation, shop isolation, ranges/costs, cleanup and expiry. Browser tests cover upload → settings → queue → approve → print → ready, download consent/revocation, rejection/cancellation, refresh recovery, QR decoding and mobile layouts. Print-dialog calls are stubbed in browser tests; actual printer output, device cameras, Docker execution and public HTTPS need deployment checks.
 
 ## Troubleshooting
+
+- **Upload cannot be read:** install Poppler and LibreOffice Writer on the server; use a valid, unlocked supported file.
+- **No print window:** allow pop-ups and use Reopen print window for a request already printing.
+- **Edit is disabled:** ask the customer to enable editing on their tracking screen. The server enforces this permission.
+- **Printer dialog cancelled or printer failed:** leave the request printing, then reopen the print window. Mark ready only after success.
+- **Request gone after restart or refresh in a different tab:** queues are temporary and private keys live in the original tab. Create a new request or counter.
+- **Server busy:** conversion/rendering is bounded; wait, retry and use a smaller document.
+
+### Existing Nginx: serve the IP on port 80, with Droply on port 3001
+
+If the provider blocks public TCP 3001 but an existing host Nginx server is reachable on port 80, add a separate IP-specific site. The included `deploy/nginx-ip.conf` targets `77.68.99.7`; replace that IP if deploying elsewhere. It proxies HTTP and WebSockets to Droply without changing the existing domain server blocks. Keep the existing CallPilot Nginx configuration enabled.
+
+On the VPS, update these settings in `/var/www/droply/.env` (preserve any other settings):
+
+```dotenv
+APP_ORIGIN=http://77.68.99.7
+PORT=3001
+HOSTNAME=0.0.0.0
+BIND_ADDRESS=127.0.0.1
+TRUST_PROXY=true
+```
+
+Use the base Compose file, since Nginx already owns the web ports:
+
+```bash
+cd /var/www/droply
+sudo docker compose -f compose.yaml up -d --force-recreate app
+sudo install -m 644 deploy/nginx-ip.conf /etc/nginx/sites-available/droply-ip
+sudo ln -s /etc/nginx/sites-available/droply-ip /etc/nginx/sites-enabled/droply-ip
+sudo nginx -t && sudo systemctl reload nginx
+curl -H 'Host: 77.68.99.7' http://127.0.0.1/api/health
+```
+
+Upload the new config file to the VPS first if it is not in the server's project copy. If the symlink already exists and points to that same config, skip the `ln` command. Reload only after `nginx -t` succeeds. Open **http://77.68.99.7** with no `:3001` suffix. Requests for the existing domain names still use their own Nginx server blocks. This HTTP configuration establishes website access; it does not add trusted HTTPS, which camera access and encrypted uploads require outside localhost. The existing HTTPS IP URL may continue to reach a different default site until you configure a certificate and an HTTPS server block for Droply.
+
+To remove this IP-specific route, remove only `/etc/nginx/sites-enabled/droply-ip`, run `sudo nginx -t`, then reload Nginx. This does not remove the existing domain site file.
 
 ### Direct server IP keeps loading
 
@@ -215,18 +155,4 @@ If the local health check works but `http://SERVER_IP:3001/api/health` times out
 
 For Node without Docker, stop the previous copy in its terminal and run `npm start` in the project directory after building with `npm run build`. Do not start a second copy on an occupied port. Uploading or editing files on your own computer does not restart the remote server.
 
-Direct HTTP access lets you verify that the page and backend are reachable. File transfers and camera scanning still require a trusted HTTPS context, except on localhost. When switching to the HTTPS/Caddy deployment, restore `BIND_ADDRESS=127.0.0.1` and configure the public HTTPS origin.
-
-| Symptom | What to check |
-| --- | --- |
-| Camera blocked / cryptography unavailable | Use HTTPS with a trusted certificate, or localhost; allow camera permission. Enter the code if camera is unavailable. |
-| QR opens the wrong device / site | Both devices must open the same public origin. A localhost QR is only for the computer running it. |
-| Pairing never reaches server | Check WebSocket proxying and `APP_ORIGIN`. Use `npm start`, not `next start`. |
-| Wi-Fi connects slowly or fails | Confirm shared LAN, no guest isolation/VPN, and local UDP/mDNS reachability; try a personal hotspot. |
-| Mobile internet connects on one network only | Configure TURN, DNS, public/private mapping and firewall ports; test `FORCE_TURN=true`. |
-| Wrong mode | Choose the same Wi-Fi or Mobile internet option on both devices. |
-| Large transfer crashes a phone | Use smaller batches. This version buffers files and ZIPs in memory. |
-| Folder chooser missing | Use a supported desktop browser, or ZIP the folder and send the ZIP. |
-| Session lost on refresh/restart | Expected: create a new invitation and retry. Save received downloads before refreshing. |
-
-Browser capabilities: [Web Bluetooth](https://developer.mozilla.org/en-US/docs/Web/API/Web_Bluetooth_API), [WebRTC data channels](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Using_data_channels), [Next.js custom servers](https://nextjs.org/docs/app/guides/custom-server), [Coturn configuration](https://github.com/coturn/coturn/blob/master/examples/etc/turnserver.conf).
+Direct HTTP access lets you verify that the page and backend are reachable. Camera scanning and encrypted uploads need a trusted HTTPS context, except for local testing. When switching to the HTTPS/Caddy deployment, restore `BIND_ADDRESS=127.0.0.1` and configure the public HTTPS origin.

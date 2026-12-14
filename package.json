@@ -22,7 +22,8 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "socket.io": "4.8.4",
-    "socket.io-client": "4.8.4"
+    "socket.io-client": "4.8.4",
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@playwright/test": "1.66.0",
@@ -30,7 +31,6 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2",
-    "@zxing/library": "0.23.0",
-    "sharp": "0.35.6"
+    "@zxing/library": "0.23.0"
   }
 }

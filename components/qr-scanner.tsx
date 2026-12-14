@@ -29,8 +29,8 @@ export function QrScanner({ onScan, onClose }: { onScan: (value: string) => void
     <section className="scanner-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title" onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
       <button className="icon-button modal-close" onClick={onClose} aria-label="Close camera" autoFocus><X size={20} /></button>
       <div className="small-icon"><Camera size={22} /></div>
-      <h2 id="scan-title">Scan. Connect. Share.</h2>
-      <p>Point your camera at the receiver’s Droply QR code.</p>
+      <h2 id="scan-title">Scan. Send. Print.</h2>
+      <p>Point your camera at the print shop’s Droply QR code.</p>
       <div className="camera-frame"><video ref={video} autoPlay muted playsInline /><div className="viewfinder" /></div>
       {error && <div className="alert" role="alert">{error}</div>}
       <button className="secondary full" onClick={onClose}>Enter a code instead</button>
