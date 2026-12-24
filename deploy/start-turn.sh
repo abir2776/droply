@@ -6,8 +6,8 @@ set --
 if [ -n "${TURN_EXTERNAL_IP:-}" ]; then
   set -- "--external-ip=$TURN_EXTERNAL_IP"
 fi
-exec turnserver \
-  --log-file=stdout --simple-log --pidfile=/tmp/turnserver.pid --no-cli --no-tls --no-dtls \
+exec turnserver -n \
+  --log-file=stdout --pidfile=/tmp/turnserver.pid --no-tls \
   --listening-port=3478 --min-port=49160 --max-port=49200 \
   --fingerprint --use-auth-secret --static-auth-secret="$TURN_SECRET" \
   --realm="$TURN_HOST" --server-name="$TURN_HOST" \

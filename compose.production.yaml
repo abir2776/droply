@@ -25,7 +25,7 @@ services:
         max-size: "10m"
         max-file: "3"
   turn:
-    image: coturn/coturn:4
+    image: coturn/coturn:4.19.2-r0
     restart: unless-stopped
     profiles: [turn]
     # Linux VPS with a public network interface. See README for cloud NAT setup.
