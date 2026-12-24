@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Camera, X } from 'lucide-react';
+import { brandName } from '../lib/brand.mjs';
 
 export function QrScanner({ onScan, onClose }: { onScan: (value: string) => void; onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
@@ -30,7 +31,7 @@ export function QrScanner({ onScan, onClose }: { onScan: (value: string) => void
       <button className="icon-button modal-close" onClick={onClose} aria-label="Close camera" autoFocus><X size={20} /></button>
       <div className="small-icon"><Camera size={22} /></div>
       <h2 id="scan-title">Scan. Send. Print.</h2>
-      <p>Point your camera at the print shop’s Droply QR code.</p>
+      <p>Point your camera at the print shop’s {brandName} QR code.</p>
       <div className="camera-frame"><video ref={video} autoPlay muted playsInline /><div className="viewfinder" /></div>
       {error && <div className="alert" role="alert">{error}</div>}
       <button className="secondary full" onClick={onClose}>Enter a code instead</button>

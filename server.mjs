@@ -3,6 +3,7 @@ import next from 'next';
 import { createPrintQueue } from './server/print-queue.mjs';
 import { Server } from 'socket.io';
 import { attachPrintSignaling } from './server/print-signaling.mjs';
+import { brandName } from './lib/brand.mjs';
 
 const dev = process.argv.includes('--dev');
 const port = Number(process.env.PORT || 3001);
@@ -18,7 +19,7 @@ const httpServer = createServer(async (req, res) => {
   const queue = await queueReady;
   if (req.url === '/api/health') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-    res.end(JSON.stringify({ status: 'ok', service: 'droply' }));
+    res.end(JSON.stringify({ status: 'ok', service: brandName.toLowerCase() }));
     return;
   }
   if (await queue.route(req, res)) return;
@@ -36,7 +37,7 @@ const io = new Server(httpServer, {
 });
 const signaling = attachPrintSignaling(io, queue);
 ready(queue);
-console.log(`Droply ready on http://${hostname}:${port} (${dev ? 'development' : 'production'})`);
+console.log(`${brandName} ready on http://${hostname}:${port} (${dev ? 'development' : 'production'})`);
 const shutdown = () => {
   signaling.close(); io.disconnectSockets(true); io.close();
   httpServer.close(async () => { await queue.close(); process.exit(0); });

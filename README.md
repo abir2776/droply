@@ -1,4 +1,4 @@
-# Droply — a device-to-device print counter
+# Scaprin
 
 Customers scan a shop QR, select one document, choose settings and send a print request. **Document contents transfer through an encrypted WebRTC data channel between the customer browser and the shop browser. The application server stores queue metadata in memory and relays connection descriptions; it does not accept, render, store or serve document files.**
 
@@ -44,7 +44,7 @@ npm run build
 npm start
 ```
 
-The build copies PDF.js worker, font, CMap and WASM assets from the pinned dependency into `public/`, so document rendering does not depend on third-party CDNs. Run the custom `server.mjs`; `next start`, static hosting and serverless hosting do not support this server. `GET /api/health` returns `{"status":"ok","service":"droply"}`.
+The build copies PDF.js worker, font, CMap and WASM assets from the pinned dependency into `public/`, so document rendering does not depend on third-party CDNs. Run the custom `server.mjs`. `GET /api/health` returns `{"status":"ok","service":"scaprin"}`.
 
 ## Docker, HTTPS and TURN
 
@@ -66,6 +66,30 @@ docker compose -f compose.yaml -f compose.production.yaml --profile turn up --bu
 ```
 
 `deploy/start-turn.sh` uses time-limited credentials. If the TURN VPS is behind cloud NAT, set `TURN_EXTERNAL_IP=PUBLIC_IP/PRIVATE_IP`. `FORCE_TURN=true` can verify relay operation. TURN is a network relay, not document storage.
+
+### Scaprin on the existing Nginx server
+
+In the authoritative DNS zone, point `scaprin.com` and `www.scaprin.com` to `77.68.99.7` using A records. The VPS serves these names over IPv4.
+
+In the server's existing checkout, set `DOMAIN=scaprin.com`, `APP_ORIGIN=https://scaprin.com,http://77.68.99.7`, `BIND_ADDRESS=127.0.0.1` and `TRUST_PROXY=true` in `.env`. Run `docker compose up --build -d` to rebuild the app behind Nginx. When TURN is enabled on this server, set `TURN_HOST` and `TURN_SECRET` as above and start only the relay service:
+
+```bash
+docker compose -f compose.yaml -f compose.production.yaml --profile turn up -d --no-deps turn
+```
+
+Install these configs after the app is healthy. The timer uses the server's existing Certbot account to issue the certificate when the records resolve, enables the HTTPS site, then disables itself. The existing Certbot renewal timer handles subsequent renewals.
+
+```bash
+sudo install -d -m 755 /var/www/scaprin-acme
+sudo install -m 644 deploy/nginx-scaprin-http.conf /etc/nginx/sites-available/scaprin-http
+sudo install -m 644 deploy/nginx-scaprin-https.conf /etc/nginx/sites-available/scaprin-https
+sudo ln -s /etc/nginx/sites-available/scaprin-http /etc/nginx/sites-enabled/scaprin-http
+sudo nginx -t && sudo systemctl reload nginx
+sudo install -m 755 deploy/enable-scaprin-https.sh /usr/local/sbin/enable-scaprin-https
+sudo install -m 644 deploy/scaprin-https.service deploy/scaprin-https.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now scaprin-https.timer
+```
 
 ### Existing Nginx IP route
 

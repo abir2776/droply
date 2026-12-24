@@ -1,0 +1,8 @@
+[Unit]
+Description=Enable HTTPS for Scaprin after public DNS resolves
+Wants=network-online.target
+After=network-online.target nginx.service docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/enable-scaprin-https
