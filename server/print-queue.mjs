@@ -107,15 +107,25 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
         }
         if (parts[2] === 'jobs' && parts.length === 3 && req.method === 'POST') {
           limited(req, 'upload', 15);
-          if (jobs.size >= 5000 || [...jobs.values()].filter(j => ACTIVE.has(j.status)).length >= 20) throw fail(503, 'The print service is busy. Please try again shortly.');
           if (!String(req.headers['content-type']).startsWith('application/json')) { req.resume(); throw fail(415, 'Document uploads are disabled. Files transfer between devices.'); }
           const data = await json(req);
+          if (shop.expires <= now()) throw fail(404, 'Shop code expired or unavailable. Ask the shop for a new QR code.');
           const name = typeof data.name === 'string' ? data.name.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160) : '';
           if (!name || !/\.(pdf|docx|png|jpe?g|webp)$/i.test(name)) throw fail(400, 'Choose a PDF, Word document or image.');
           if (!Number.isSafeInteger(data.size) || data.size < 1 || data.size > MAX_PRINT_BYTES) throw fail(413, 'File is too large. Maximum file size is 20 MB.');
           if (!Number.isInteger(data.pages) || data.pages < 1 || data.pages > 100) throw fail(400, 'Choose a document with 1 to 100 pages.');
+          const { requestKey } = data;
+          if (requestKey !== undefined) {
+            if (typeof requestKey !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(requestKey)) throw fail(400, 'Invalid print request.');
+            const prior = [...jobs.values()].find(job => job.shopCode === shop.code && job.requestKey === requestKey);
+            if (prior) {
+              if (prior.status !== 'draft' || prior.expires <= now() || prior.name !== name || prior.size !== data.size || prior.pages !== data.pages) throw fail(409, 'This request can no longer be opened. Try again.');
+              send(res, 200, { ...info(prior), token: prior.token }); return true;
+            }
+          }
+          if (jobs.size >= 5000 || [...jobs.values()].filter(j => ACTIVE.has(j.status)).length >= 20) throw fail(503, 'The print service is busy. Please try again shortly.');
           const id = randomBytes(16).toString('hex');
-          const job = { id, code: `A-${++shop.sequence}`, shopCode: shop.code, token: token(), name, pages: data.pages, size: data.size, received: false, status: 'draft', allowEdit: false, settings: { colour: 'bw', sides: 'single', range: 'all', copies: 1 }, total: 0, created: now(), expires: now() + 15 * 60_000 };
+          const job = { id, code: `A-${++shop.sequence}`, shopCode: shop.code, token: token(), requestKey, name, pages: data.pages, size: data.size, received: false, status: 'draft', allowEdit: false, settings: { colour: 'bw', sides: 'single', range: 'all', copies: 1 }, total: 0, created: now(), expires: now() + 15 * 60_000 };
           jobs.set(id, job);
           send(res, 201, { ...info(job), token: job.token }); return true;
         }

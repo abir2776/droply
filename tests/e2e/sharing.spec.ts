@@ -152,9 +152,12 @@ test('oversized selections and drops are rejected before any request; valid file
   } finally { await peers.close(); }
 });
 
-function pdfFixture() {
+function pdfFixture(extraBytes = 0) {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>'];
-  for (let i = 0; i < 2; i++) objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents ${i * 2 + 4} 0 R >>`, '<< /Length 0 >>\nstream\n\nendstream');
+  for (let i = 0; i < 2; i++) {
+    const bytes = i === 1 ? extraBytes : 0;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents ${i * 2 + 4} 0 R >>`, `<< /Length ${bytes} >>\nstream\n${' '.repeat(bytes)}\nendstream`);
+  }
   let pdf = '%PDF-1.4\n'; const offsets = [0];
   for (const [i, object] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${object}\nendobj\n`; }
   const xref = Buffer.byteLength(pdf); pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
@@ -165,13 +168,16 @@ function pdfFixture() {
 for (const format of ['pdf', 'docx']) test(`${format} page counts and previews run locally; HTTP requests contain metadata only`, async ({ browser }) => {
   const peers = await openCounter(browser);
   try {
-    let content: Buffer = pdfFixture();
+    let content: Buffer;
     if (format === 'docx') {
       const zip = new JSZip();
       zip.file('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
       zip.file('_rels/.rels', '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
       zip.file('word/document.xml', '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Private document text</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>');
       content = await zip.generateAsync({ type: 'nodebuffer' });
+    } else {
+      content = pdfFixture(Math.floor(8.7 * 1024 * 1024));
+      await peers.customer.setViewportSize({ width: 390, height: 844 });
     }
     const bodies: string[] = [], fileRequests: string[] = [];
     for (const page of [peers.customer, peers.operator]) page.on('request', request => {
@@ -193,6 +199,62 @@ for (const format of ['pdf', 'docx']) test(`${format} page counts and previews r
     if (format === 'docx') await expect(print.locator('.local-word-page')).toContainText('Private document text');
     await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click(); await print.close();
   } finally { await peers.close(); }
+});
+
+test('a silent PDF worker stops page checking and a retry opens print settings', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    const workerUrl = '**/pdfjs/*/pdf.worker.min.mjs';
+    await peers.customer.route(workerUrl, route => route.fulfill({
+      contentType: 'text/javascript',
+      headers: { 'cache-control': 'no-store' },
+      body: 'self.onmessage = () => {};',
+    }));
+    await peers.customer.clock.install();
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'retry.pdf', mimeType: 'application/pdf', buffer: pdfFixture() });
+    const workerRequest = peers.customer.waitForResponse(response => response.url().endsWith('/pdf.worker.min.mjs'));
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await workerRequest;
+    await expect(peers.customer.getByRole('button', { name: /Checking pages on your device/ })).toBeDisabled();
+    await peers.customer.clock.fastForward(16_000);
+    await expect(peers.customer.locator('.alert[role=alert]')).toContainText('Checking this file took too long');
+    await peers.customer.unroute(workerUrl);
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.getByText('2 pages detected')).toBeVisible();
+  } finally { await peers.close(); }
+});
+
+test('retrying after a delayed print settings response reuses the original draft', async ({ browser, request }) => {
+  const peers = await openCounter(browser);
+  const jobsUrl = '**/api/print/shops/*/jobs';
+  let unblock = () => {};
+  try {
+    let recordDraft!: (id: string) => void;
+    const firstDraft = new Promise<string>(resolve => { recordDraft = resolve; });
+    const holdResponse = new Promise<void>(resolve => { unblock = resolve; });
+    await peers.customer.route(jobsUrl, async route => {
+      const response = await route.fetch();
+      const draft = await response.json();
+      recordDraft(draft.id);
+      await holdResponse;
+      await route.fulfill({ response }).catch(() => {});
+    }, { times: 1 });
+    await peers.customer.clock.install();
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'retry.png', mimeType: 'image/png', buffer: peers.png });
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.getByRole('button', { name: /Opening print settings/ })).toBeDisabled();
+    const draftId = await firstDraft;
+    await peers.customer.clock.fastForward(11_000);
+    await expect(peers.customer.locator('.alert[role=alert]')).toContainText('The print server took too long to respond');
+    unblock();
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Make it your print.' })).toBeVisible();
+    const drafts = await request.get(`/api/print/shops/${peers.code}/jobs`, { headers: { Authorization: `Bearer ${peers.owner.token}` } });
+    expect((await drafts.json()).map((draft: { id: string }) => draft.id)).toEqual([draftId]);
+  } finally {
+    unblock();
+    await peers.close();
+  }
 });
 
 test('shop refresh transfers the file again from the customer without server storage', async ({ browser }) => {

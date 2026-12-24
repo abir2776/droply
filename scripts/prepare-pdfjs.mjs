@@ -1,4 +1,10 @@
-import { cp, mkdir } from 'node:fs/promises';
-await mkdir('public/pdfjs', { recursive: true });
-await cp('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'public/pdf.worker.min.mjs');
-for (const directory of ['cmaps', 'standard_fonts', 'wasm']) await cp(`node_modules/pdfjs-dist/${directory}`, `public/pdfjs/${directory}`, { recursive: true });
+import { cp, mkdir, readFile } from 'node:fs/promises';
+
+const source = 'node_modules/pdfjs-dist';
+const { version } = JSON.parse(await readFile(`${source}/package.json`, 'utf8'));
+const destination = `public/pdfjs/${version}`;
+await mkdir(destination, { recursive: true });
+await cp(`${source}/legacy/build/pdf.worker.min.mjs`, `${destination}/pdf.worker.min.mjs`);
+for (const directory of ['cmaps', 'standard_fonts', 'wasm']) {
+  await cp(`${source}/${directory}`, `${destination}/${directory}`, { recursive: true });
+}

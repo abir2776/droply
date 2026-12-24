@@ -12,6 +12,7 @@ import { brandIcon, brandName, brandTitle } from '../lib/brand.mjs';
 import { api, type Job, type Shop, labels, money, pageImage, pageNumbers } from '../lib/print-client';
 
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
+type DraftAttempt = { shopCode: string; file: File; requestKey: string; pages?: number };
 function Permission({ allowed, disabled, onChange }: { allowed: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
   return <label className={`permission ${allowed ? 'allowed' : ''}`}><input type="checkbox" checked={allowed} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span><strong>Allow shop to edit & download</strong><small>{allowed ? 'The shop can save the original and edit it in any app.' : 'The shop receives your file for printing. This switch controls the app’s download and edit button.'}</small></span><LockKeyhole size={19} /></label>;
 }
@@ -33,10 +34,12 @@ export default function Home() {
   const [code, setCode] = useState(''), [shopName, setShopName] = useState(''), [bw, setBw] = useState('2'), [colourPrice, setColourPrice] = useState('10');
   const [job, setJob] = useState<Job | null>(null), [jobs, setJobs] = useState<Job[]>([]), [selected, setSelected] = useState('');
   const [file, setFile] = useState<File | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [uploadPhase, setUploadPhase] = useState<'checking' | 'opening' | null>(null);
   const [colour, setColour] = useState<'bw' | 'colour'>('bw'), [sides, setSides] = useState<'single' | 'double'>('single'), [range, setRange] = useState('all'), [copies, setCopies] = useState(1), [allowEdit, setAllowEdit] = useState(false);
   const [scanner, setScanner] = useState(false), [invite, setInvite] = useState(''), [notification, setNotification] = useState(false), [loaded, setLoaded] = useState(false);
   const input = useRef<HTMLInputElement>(null), seen = useRef(new Set<string>());
   const jobRevision = useRef(0), queueRevision = useRef(0);
+  const draftAttempt = useRef<DraftAttempt | null>(null);
   const transfer = usePrintTransfer(owned, job, file, jobs);
   const visibleJobs = jobs.filter(item => item.status !== 'draft');
   const picked = visibleJobs.find(j => j.id === selected) || visibleJobs.find(j => j.status === 'pending') || visibleJobs[0];
@@ -123,22 +126,82 @@ export default function Home() {
     });
   }
   function chooseFile(value: File | null) {
+    if (uploadPhase) return;
+    draftAttempt.current = null;
     const invalid = value && printFileError(value);
     if (invalid) { setFile(null); setError(invalid); if (input.current) input.current.value = ''; return; }
     if (value && job && (value.name !== job.name || value.size !== job.size)) { setFile(null); setError('Select the same document, or cancel this request to choose another file.'); return; }
     setFile(value); setError('');
   }
+  async function openPrintSettings() {
+    if (!file || !shop || busy) return;
+    const shopCode = shop.code;
+    await perform(async () => {
+      if (!window.isSecureContext || !window.crypto?.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.');
+      const previous = draftAttempt.current;
+      const attempt: DraftAttempt = previous?.file === file && previous.shopCode === shopCode
+        ? previous
+        : { file, shopCode, requestKey: crypto.randomUUID() };
+      draftAttempt.current = attempt;
+      try {
+        if (attempt.pages === undefined) {
+          setUploadPhase('checking');
+          const document = await prepareDocument(file);
+          attempt.pages = document.pages;
+          document.dispose();
+        }
+        setUploadPhase('opening');
+        const next = await api<Job>(`shops/${shopCode}/jobs`, undefined, {
+          name: file.name,
+          size: file.size,
+          pages: attempt.pages,
+          requestKey: attempt.requestKey,
+        });
+        draftAttempt.current = null;
+        setJob(next);
+        setColour('bw');
+        setSides('single');
+        setRange('all');
+        setCopies(1);
+        setAllowEdit(false);
+      } catch (error) {
+        if ((error as { status?: number }).status === 409) draftAttempt.current = null;
+        throw error;
+      } finally {
+        setUploadPhase(null);
+      }
+    });
+  }
   const estimatedPages = job ? pageNumbers(range, job.pages).length : 0;
   const estimated = estimatedPages * copies * (colour === 'bw' ? shop?.bw || 0 : shop?.colour || 0);
   const step = !job ? 1 : job.status === 'draft' ? 2 : 3;
+  const showUpload = role === 'customer' && shop && !job;
+  const errorAlert = error && <div className="alert" role="alert"><span>{error}</span><button aria-label="Dismiss error" className="icon-button" onClick={() => setError('')}><X size={16} /></button></div>;
 
-  return <><header className="site-header"><a className="brand" href="/"><img className="brand-icon" src={brandIcon} alt="" width={39} height={39} />{brandName}</a><div className="role-tabs" role="tablist" aria-label="Choose your role"><button role="tab" aria-selected={role === 'customer'} onClick={() => { setRole('customer'); setError(''); }}>Customer</button><button role="tab" aria-selected={role === 'shop'} onClick={() => { setRole('shop'); setError(''); }}>Shop dashboard</button></div><span className="header-note"><ShieldCheck size={15} /> Permission comes first</span></header>
+  return <><header className="site-header"><a className="brand" href="/"><img className="brand-icon" src={brandIcon} alt="" width={39} height={39} />{brandName}</a><div className="role-tabs" role="tablist" aria-label="Choose your role"><button role="tab" disabled={!!uploadPhase} aria-selected={role === 'customer'} onClick={() => { setRole('customer'); setError(''); }}>Customer</button><button role="tab" disabled={!!uploadPhase} aria-selected={role === 'shop'} onClick={() => { setRole('shop'); setError(''); }}>Shop dashboard</button></div><span className="header-note"><ShieldCheck size={15} /> Permission comes first</span></header>
   <main className={role === 'shop' && owned ? 'dashboard-main' : ''}>
-    {error && <div className="alert" role="alert"><span>{error}</span><button aria-label="Dismiss error" className="icon-button" onClick={() => setError('')}><X size={16} /></button></div>}
+    {!showUpload && errorAlert}
     {role === 'customer' ? <div className="customer-layout"><section className="intro"><div className="eyebrow"><span /> A SMALLER QUEUE. A BETTER DAY.</div><h1>Your file.<br />Their printer.<br /><em>Just like that.</em></h1><p>Skip the cables, messages and crowded counter. Send your document straight to your print shop.</p><div className="intro-steps">{[['01', 'Scan the shop QR'], ['02', 'Choose how to print'], ['03', 'Collect when it’s ready']].map(([n, title]) => <div key={n}><span>{n}</span>{title}<Check size={15} /></div>)}</div><div className="privacy-blurb"><ShieldCheck size={25} /><p><strong>Your document. Your permission.</strong><span>The app’s download button stays disabled unless you allow editing. Files travel between devices. No server document storage.</span></p></div></section>
     <section className="customer-card"><div className="card-kicker"><span>{shop?.name || 'YOUR NEXT PRINT STARTS HERE'}</span><span className="secure-dot"><LockKeyhole size={12} /> Private session</span></div><div className="stepper">{['Upload', 'Settings', 'Track'].map((name, i) => <div className={step >= i + 1 ? 'current' : ''} key={name}><span>{step > i + 1 ? <Check size={13} /> : `0${i + 1}`}</span>{name}</div>)}</div>
     {!shop ? <div className="card-body"><div className="small-icon"><QrCode /></div><h2>Meet your print shop.</h2><p className="muted">Scan the QR at the counter, or enter the shop code. Your file goes only to this shop.</p><button className="primary full" onClick={() => setScanner(true)}><QrCode size={17} /> Scan shop QR</button><div className="or-divider">or use a code</div><form onSubmit={e => { e.preventDefault(); void perform(async () => { setShop(await api<Shop>(`shops/${code.trim().toUpperCase()}`)); }); }}><label className="field-label" htmlFor="shop-code">Shop code</label><input id="shop-code" autoComplete="off" placeholder="e.g. 6AF01B7C20" value={code} onChange={e => setCode(e.target.value.toUpperCase())} maxLength={10} required /><button className="secondary full" disabled={busy || code.trim().length !== 10}>Connect to shop <ArrowRight size={16} /></button></form></div>
-    : !job ? <div className="card-body"><h2>Upload your file</h2><p className="muted">One document, transferred directly to <strong>{shop.name}</strong>.</p><input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label="Choose print file" onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className={`upload-zone ${file ? 'has-file' : ''}`} onClick={() => input.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); chooseFile(e.dataTransfer.files[0] || null); }}><span className="upload-icon">{file ? <FileText /> : <Upload />}</span><strong>{file ? file.name : 'Add a document'}</strong><span>{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB · Click to change` : 'Choose a file or drop it here'}</span><small>PDF, Word (.docx) or image · up to 20 MB</small></button><div className="soft-note"><LockKeyhole size={17} /><p>Your file transfers between devices over an encrypted connection. Keep both tabs open. Maximum file size: 20 MB.</p></div><button className="primary full" disabled={!file || busy} onClick={() => void perform(async () => { const invalid = printFileError(file); if (invalid) throw new Error(invalid); if (!window.isSecureContext || !window.crypto?.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.'); const document = await prepareDocument(file!); let next: Job; try { next = await api<Job>(`shops/${shop.code}/jobs`, undefined, { name: file!.name, size: file!.size, pages: document.pages }); } finally { document.dispose(); } setJob(next); setColour('bw'); setSides('single'); setRange('all'); setCopies(1); setAllowEdit(false); })}>{busy ? 'Checking pages on your device…' : 'Continue'}<ArrowRight size={17} /></button><button className="text-button" onClick={() => { setShop(null); setFile(null); history.replaceState(null, '', location.pathname); }}>Change shop</button></div>
+    : !job ? <div className="card-body">
+      <h2>Upload your file</h2>
+      <p className="muted">One document, transferred directly to <strong>{shop.name}</strong>.</p>
+      <input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label="Choose print file" disabled={busy} onChange={e => chooseFile(e.target.files?.[0] || null)} />
+      <button className={`upload-zone ${file ? 'has-file' : ''}`} disabled={busy} onClick={() => input.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!busy) chooseFile(e.dataTransfer.files[0] || null); }}>
+        <span className="upload-icon">{file ? <FileText /> : <Upload />}</span>
+        <strong>{file ? file.name : 'Add a document'}</strong>
+        <span>{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB · Click to change` : 'Choose a file or drop it here'}</span>
+        <small>PDF, Word (.docx) or image · up to 20 MB</small>
+      </button>
+      <div className="soft-note"><LockKeyhole size={17} /><p>Your file transfers between devices over an encrypted connection. Keep both tabs open. Maximum file size is 20 MB.</p></div>
+      {errorAlert}
+      <button className="primary full" disabled={!file || busy} onClick={() => void openPrintSettings()}>
+        <span aria-live="polite">{uploadPhase === 'checking' ? 'Checking pages on your device…' : uploadPhase === 'opening' ? 'Opening print settings…' : 'Continue'}</span>
+        <ArrowRight size={17} />
+      </button>
+      <button className="text-button" disabled={busy} onClick={() => { draftAttempt.current = null; setShop(null); setFile(null); setError(''); history.replaceState(null, '', location.pathname); }}>Change shop</button>
+    </div>
     : job.status === 'draft' ? <div className="card-body"><h2>Make it your print.</h2><div className="soft-note" role="status"><p>{job.received ? 'File received by the shop.' : transfer.states[job.id] || 'Waiting for the shop device…'}</p></div>{!job.received && <><input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label="Choose print file" onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="text-button" onClick={() => input.current?.click()}>Select file again</button><button className="secondary full" disabled={!file} onClick={() => transfer.retry(job.id)}>Retry device connection</button></>}<p className="muted file-summary"><FileText size={17} />{job.name}<span>{job.pages} {job.pages === 1 ? 'page' : 'pages'} detected</span></p><fieldset><legend>Colour</legend><div className="segmented"><button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>Black & white</button><button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>Colour</button></div></fieldset><fieldset><legend>Sides</legend><div className="segmented"><button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>Single sided</button><button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>Double sided</button></div></fieldset><div className="settings-row"><label>Pages<input aria-label="Page range" value={range} placeholder="all or 1-3, 5" onChange={e => setRange(e.target.value)} /></label><label>Copies<input aria-label="Copies" type="number" min="1" max="20" value={copies} onChange={e => setCopies(Number(e.target.value))} /></label></div>{!estimatedPages && <p className="field-error">Use “all” or a valid range, for example 1-3, 5.</p>}<Permission allowed={allowEdit} onChange={setAllowEdit} /><div className="cost-row"><span>Estimated cost<small>{money(colour === 'bw' ? shop.bw : shop.colour)} / printed page</small></span><strong>{money(estimated)}</strong></div><button className="primary full" disabled={busy || !job.received || !estimatedPages || copies < 1 || copies > 20 || copies * estimatedPages > 200} onClick={() => void perform(async () => { updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides, range, copies, allowEdit })); })}>Send to shop <ArrowRight size={17} /></button><button className="text-button" disabled={busy} onClick={() => void perform(async () => { await api(`jobs/${job.id}/action`, job.token, { action: 'cancel' }); setJob(null); setFile(null); })}>Choose another file</button></div>
     : <div className="card-body tracking"><div className={`status-symbol ${job.status === 'ready' ? 'done' : ''}`}>{job.status === 'ready' ? <Check size={26} /> : <Printer size={26} />}</div><h2>{job.status === 'pending' ? 'Waiting for approval' : labels[job.status]}</h2><p className="muted">{job.status === 'ready' ? 'Your print is ready. Pick it up at the counter.' : job.status === 'printing' ? 'The shop has approved your request.' : active(job) ? 'You can leave this screen open for live updates.' : 'This request is closed. The app has released its local copy.'}</p><div className="collection-code"><span>Your collection code</span><strong>{job.code}</strong><small>Show this at the counter</small></div>{['pending', 'printing', 'ready'].includes(job.status) && <ol className="timeline">{['File sent', 'Operator approval', 'Printing', 'Ready to collect'].map((title, i) => { const phase = job.status === 'ready' ? 4 : job.status === 'printing' ? 3 : 1; return <li className={i < phase ? 'complete' : ''} key={title}><span>{i < phase ? <Check size={12} /> : i + 1}</span>{title}<small>{i < phase ? 'Done' : i === phase ? 'Now' : 'Next'}</small></li>; })}</ol>}<div className="tracking-file"><FileText size={17} /><span>{job.name}<small>{job.pages} pages · {job.settings.colour === 'bw' ? 'B&W' : 'Colour'} · {job.settings.copies} {job.settings.copies === 1 ? 'copy' : 'copies'}</small></span><strong>{money(job.total)}</strong></div>{active(job) && !job.received && <div className="soft-note" role="status"><p>{transfer.states[job.id] || 'Keep both devices open to transfer the file again.'}</p><input ref={input} type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label="Choose print file" onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="secondary" disabled={!file} onClick={() => transfer.retry(job.id)}>Retry transfer</button></div>}{active(job) && <Permission allowed={job.allowEdit} disabled={busy} onChange={value => void changePermission(value)} />}<div className="soft-note"><ShieldCheck size={18} /><p>{active(job) ? 'No document is stored on the server. The app releases its local copy when this request closes.' : 'The app released its local copy. Downloads previously saved must be deleted by the shop.'}</p></div>{job.status === 'pending' ? <button className="secondary full danger-text" disabled={busy} onClick={() => void perform(async () => updateJob(await api<Job>(`jobs/${job.id}/action`, job.token, { action: 'cancel' })))}>Cancel request</button> : !active(job) ? <button className="primary full" onClick={() => { setJob(null); setFile(null); }}>Print another file <ArrowRight size={17} /></button> : null}</div>}
     <div className="card-footer"><ShieldCheck size={14} /> A little less waiting. A little more privacy.</div></section></div>

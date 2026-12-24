@@ -70,8 +70,12 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
                   if (document.pages !== context.item.pages) { document.dispose(); throw new Error('Page count differs between devices. Export the document as PDF and try again.'); }
                   rememberDocument(id, document, context.secret);
                   await api(`jobs/${id}/received`, context.secret, { received: true });
-                  setState(id, 'File received on this device.');
-                })().catch(error => { forgetDocument(id); fail(id, error.message); });
+                  if (peers.current.get(id) === peer) setState(id, 'File received on this device.');
+                })().catch(error => {
+                  if (peers.current.get(id) !== peer) return;
+                  forgetDocument(id);
+                  fail(id, error.message);
+                });
               },
               progress: value => { if (value.phase !== 'done' || !context.receiver) setState(id, value.phase === 'done' ? 'File sent. Waiting for the shop to check it…' : `${context.receiver ? 'Receiving' : 'Sending'} file… ${Math.floor(value.bytes / Math.max(1, value.total) * 100)}%`); },
               error: message => fail(id, message),

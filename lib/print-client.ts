@@ -6,13 +6,31 @@ export const labels: Record<Job['status'], string> = { draft: 'Choose print sett
 export const money = (value: number) => `৳${value.toLocaleString('en-BD', { maximumFractionDigits: 2 })}`;
 export async function api<T>(url: string, secret?: string, data?: object | FormData, method?: string): Promise<T> {
   const form = data instanceof FormData;
-  const response = await fetch(`/api/print/${url}`, { method: method || (data ? 'POST' : 'GET'), cache: 'no-store', headers: { ...(secret ? { Authorization: `Bearer ${secret}` } : {}), ...(data && !form ? { 'Content-Type': 'application/json' } : {}) }, body: data ? (form ? data : JSON.stringify(data)) : undefined });
-  let result;
-  try { result = await response.json(); } catch {
-    throw Object.assign(new Error(response.status === 413 ? 'The request exceeds the server limit. Maximum file size is 20 MB.' : `Server returned an unexpected response (HTTP ${response.status}). Please retry.`), { status: response.status });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const response = await fetch(`/api/print/${url}`, {
+      method: method || (data ? 'POST' : 'GET'),
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: {
+        ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
+        ...(data && !form ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: data ? (form ? data : JSON.stringify(data)) : undefined,
+    });
+    let result;
+    try { result = await response.json(); } catch {
+      throw Object.assign(new Error(response.status === 413 ? 'The request exceeds the server limit. Maximum file size is 20 MB.' : `Server returned an unexpected response (HTTP ${response.status}). Please retry.`), { status: response.status });
+    }
+    if (!response.ok) throw Object.assign(new Error(typeof result?.error === 'string' ? result.error : 'Unable to complete this request.'), { status: response.status });
+    return result;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('The print server took too long to respond. Please retry.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  if (!response.ok) throw Object.assign(new Error(typeof result?.error === 'string' ? result.error : 'Unable to complete this request.'), { status: response.status });
-  return result;
 }
 export async function pageImage(id: string, page: number, secret: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
