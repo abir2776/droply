@@ -4,18 +4,30 @@
 
 .local-word-page{max-width:100%;overflow:auto;background:white;color:#111}.local-word-page section.docx{box-shadow:none!important;margin:0!important;max-width:100%;min-height:0!important}.paper-stage .local-word-page{width:100%;font-size:12px}.local-word-page img{max-width:100%}@media print{.local-word-page{overflow:visible;width:190mm}.local-word-page section.docx{width:190mm!important;height:auto!important;min-height:0!important;box-sizing:border-box}.print-sheet:has(.local-word-page){align-items:flex-start;overflow:hidden}}
 
-.transfer-method { margin: 18px 0; text-align: left; }
-.transfer-method select {
-  width: 100%;
-  min-height: 42px;
-  padding: 10px 12px;
+.transfer-method { min-width: 0; margin: 18px 0; text-align: left; }
+.transfer-method legend { font-size: 12px; font-weight: 600; }
+.transfer-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+.transfer-options label {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 7px;
   border: 1px solid #dde2d5;
   border-radius: 8px;
   background: #fff;
   color: var(--ink);
-  font: inherit;
+  cursor: pointer;
 }
-.transfer-method select:focus-visible { outline: 3px solid #8eaa62; outline-offset: 3px; }
-.transfer-method .muted { margin-top: 6px; }
+.transfer-options input[type=radio] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.transfer-options label:has(input:checked) { border-color: var(--green); background: var(--pale); }
+.transfer-options label:has(input:focus-visible) { outline: 3px solid #8eaa62; outline-offset: 2px; }
+.transfer-options label:has(input:disabled) { background: #f5f5f0; color: #5b685f; cursor: not-allowed; }
+.transfer-options svg { margin-bottom: 2px; }
+.transfer-options strong { font-size: 11px; line-height: 1.3; overflow-wrap: anywhere; }
+.transfer-options small { font-size: 10px; line-height: 1.35; color: #536156; overflow-wrap: anywhere; }
+.transfer-method + .primary, .transfer-method + .hidden-input + .upload-zone { margin-top: 0; }
 .transfer-recovery { margin-bottom: 17px; }
 .transfer-recovery > .secondary { margin-top: 10px; width: 100%; }

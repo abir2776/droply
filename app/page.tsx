@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { ArrowRight, Bell, Check, ChevronLeft, ChevronRight, Download, FileText, LockKeyhole, Printer, QrCode, ShieldCheck, Upload, X } from 'lucide-react';
+import { ArrowRight, Bell, Bluetooth, Check, ChevronLeft, ChevronRight, Download, FileText, Globe, LockKeyhole, Printer, QrCode, ShieldCheck, Upload, Wifi, X } from 'lucide-react';
 import { LocalPageView } from '../components/local-page';
 import { localDocument, prepareDocument, type LocalPage } from '../lib/local-document';
 import { isPdfName, printFileError } from '../lib/print-limits.mjs';
@@ -14,18 +14,29 @@ import { api, type Job, type Shop, labels, money, pageImage, pageNumbers } from 
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
 type DraftAttempt = { shopCode: string; file: File; requestKey: string; pages?: number | null };
 function TransferMethod({ mode, onChange, disabled }: { mode: TransferMode; onChange: (mode: TransferMode) => void; disabled?: boolean }) {
-  return <div className="transfer-method">
-    <label htmlFor="transfer-method" className="field-label">Transfer method</label>
-    <select id="transfer-method" value={mode} disabled={disabled} aria-describedby="transfer-method-help" onChange={event => {
-      const value = event.target.value;
-      if (value === 'wifi' || value === 'internet') onChange(value);
-    }}>
-      <option value="wifi">Wi-Fi / hotspot</option>
-      <option value="internet">Internet</option>
-      <option value="bluetooth" disabled>Bluetooth (unavailable in browser)</option>
-    </select>
-    <p className="muted" id="transfer-method-help">Same Wi-Fi or hotspot is usually fastest. Choose Internet for devices on different networks.</p>
-  </div>;
+  return <fieldset className="transfer-method" disabled={disabled}>
+    <legend>Transfer method</legend>
+    <div className="transfer-options">
+      <label>
+        <input type="radio" name="transfer-method" value="wifi" checked={mode === 'wifi'} onChange={() => onChange('wifi')} />
+        <Wifi size={18} aria-hidden="true" />
+        <strong>Wi-Fi / hotspot</strong>
+        <small>Usually fastest locally</small>
+      </label>
+      <label>
+        <input type="radio" name="transfer-method" value="internet" checked={mode === 'internet'} onChange={() => onChange('internet')} />
+        <Globe size={18} aria-hidden="true" />
+        <strong>Internet</strong>
+        <small>Different networks</small>
+      </label>
+      <label>
+        <input type="radio" name="transfer-method" value="bluetooth" disabled />
+        <Bluetooth size={18} aria-hidden="true" />
+        <strong>Bluetooth</strong>
+        <small>Unavailable in browser</small>
+      </label>
+    </div>
+  </fieldset>;
 }
 function Permission({ allowed, disabled, onChange }: { allowed: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
   return <label className={`permission ${allowed ? 'allowed' : ''}`}><input type="checkbox" checked={allowed} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span><strong>Allow shop to edit & download</strong><small>{allowed ? 'The shop can save the original and edit it in any app.' : 'The shop receives your file for printing. This switch controls the app’s download and edit button.'}</small></span><LockKeyhole size={19} /></label>;
@@ -208,10 +219,22 @@ export default function Home() {
     {!showUpload && errorAlert}
     {role === 'customer' ? <div className="customer-layout"><section className="intro"><div className="eyebrow"><span /> A SMALLER QUEUE. A BETTER DAY.</div><h1>Your file.<br />Their printer.<br /><em>Just like that.</em></h1><p>Skip the cables, messages and crowded counter. Send your document straight to your print shop.</p><div className="intro-steps">{[['01', 'Scan the shop QR'], ['02', 'Choose how to print'], ['03', 'Collect when it’s ready']].map(([n, title]) => <div key={n}><span>{n}</span>{title}<Check size={15} /></div>)}</div><div className="privacy-blurb"><ShieldCheck size={25} /><p><strong>Your document. Your permission.</strong><span>The app’s download button stays disabled unless you allow editing. Files travel between devices. No server document storage.</span></p></div></section>
     <section className="customer-card"><div className="card-kicker"><span>{shop?.name || 'YOUR NEXT PRINT STARTS HERE'}</span><span className="secure-dot"><LockKeyhole size={12} /> Private session</span></div><div className="stepper">{['Upload', 'Settings', 'Track'].map((name, i) => <div className={step >= i + 1 ? 'current' : ''} key={name}><span>{step > i + 1 ? <Check size={13} /> : `0${i + 1}`}</span>{name}</div>)}</div>
-    {!shop ? <div className="card-body"><div className="small-icon"><QrCode /></div><h2>Meet your print shop.</h2><p className="muted">Scan the QR at the counter, or enter the shop code. Your file goes only to this shop.</p><button className="primary full" onClick={() => setScanner(true)}><QrCode size={17} /> Scan shop QR</button><div className="or-divider">or use a code</div><form onSubmit={e => { e.preventDefault(); void perform(async () => { setShop(await api<Shop>(`shops/${code.trim().toUpperCase()}`)); }); }}><label className="field-label" htmlFor="shop-code">Shop code</label><input id="shop-code" autoComplete="off" placeholder="e.g. 6AF01B7C20" value={code} onChange={e => setCode(e.target.value.toUpperCase())} maxLength={10} required /><button className="secondary full" disabled={busy || code.trim().length !== 10}>Connect to shop <ArrowRight size={16} /></button></form></div>
+    {!shop ? <div className="card-body">
+      <div className="small-icon"><QrCode /></div>
+      <h2>Meet your print shop.</h2>
+      <p className="muted">Scan the QR at the counter, or enter the shop code. Your file goes only to this shop.</p>
+      <TransferMethod mode={transferMode} onChange={changeTransferMode} disabled={busy} />
+      <button className="primary full" onClick={() => setScanner(true)}><QrCode size={17} /> Scan shop QR</button>
+      <div className="or-divider">or use a code</div>
+      <form onSubmit={e => { e.preventDefault(); void perform(async () => { setShop(await api<Shop>(`shops/${code.trim().toUpperCase()}`)); }); }}>
+        <label className="field-label" htmlFor="shop-code">Shop code</label><input id="shop-code" autoComplete="off" placeholder="e.g. 6AF01B7C20" value={code} onChange={e => setCode(e.target.value.toUpperCase())} maxLength={10} required />
+        <button className="secondary full" disabled={busy || code.trim().length !== 10}>Connect to shop <ArrowRight size={16} /></button>
+      </form>
+    </div>
     : !job ? <div className="card-body">
       <h2>Upload your file</h2>
       <p className="muted">One document, transferred directly to <strong>{shop.name}</strong>.</p>
+      <TransferMethod mode={transferMode} onChange={changeTransferMode} disabled={busy} />
       <input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label="Choose print file" disabled={busy} onChange={e => chooseFile(e.target.files?.[0] || null)} />
       <button className={`upload-zone ${file ? 'has-file' : ''}`} disabled={busy} onClick={() => input.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!busy) chooseFile(e.dataTransfer.files[0] || null); }}>
         <span className="upload-icon">{file ? <FileText /> : <Upload />}</span>
@@ -219,7 +242,6 @@ export default function Home() {
         <span>{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB · Click to change` : 'Choose a file or drop it here'}</span>
         <small>PDF, Word (.docx) or image · up to 20 MB</small>
       </button>
-      <TransferMethod mode={transferMode} onChange={changeTransferMode} disabled={busy} />
       <div className="soft-note"><LockKeyhole size={17} /><p>Your file transfers between devices over an encrypted connection. Keep both tabs open. Maximum file size is 20 MB.</p></div>
       {errorAlert}
       <button className="primary full" disabled={!file || busy} onClick={() => void openPrintSettings()}>

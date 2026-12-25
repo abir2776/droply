@@ -36,10 +36,10 @@ async function upload(customer: Page, png: Buffer, allowEdit = false) {
 test('a large print file transfers over Wi-Fi and downloads byte for byte', async ({ browser }) => {
   const peers = await openCounter(browser);
   try {
-    const method = peers.customer.getByLabel('Transfer method');
-    await expect(method).toHaveValue('internet');
-    await expect(method.locator('option[value="bluetooth"]')).toBeDisabled();
-    await method.selectOption('wifi');
+    const method = peers.customer.getByRole('group', { name: 'Transfer method' });
+    await expect(method.getByRole('radio', { name: /^Internet/ })).toBeChecked();
+    await expect(method.getByRole('radio', { name: /^Bluetooth/ })).toBeDisabled();
+    await method.getByRole('radio', { name: /^Wi-Fi/ }).check();
     const width = 2480, height = 2600, channels = 3;
     const png = await sharp(randomBytes(width * height * channels), { raw: { width, height, channels } }).png().toBuffer();
     expect(png.length).toBeGreaterThan(18 * 1024 * 1024);
@@ -135,12 +135,21 @@ test('mobile screens fit, scanning has code fallback and the shop QR points to i
     expect(await peers.customer.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await peers.customer.screenshot({ path: 'test-results/droply-print-customer-mobile.png', fullPage: true });
     await peers.customer.getByRole('button', { name: 'Change shop' }).click();
+    const method = peers.customer.getByRole('group', { name: 'Transfer method' });
+    await expect(method).toBeVisible();
+    await expect(method.getByRole('radio', { name: /^Internet/ })).toBeChecked();
+    await expect(method.getByRole('radio', { name: /^Bluetooth/ })).toBeDisabled();
+    await method.getByRole('radio', { name: /^Wi-Fi/ }).check();
     await peers.customer.getByRole('button', { name: 'Scan shop QR' }).click();
     await expect(peers.customer.getByRole('dialog')).toBeVisible();
     await peers.customer.getByRole('button', { name: 'Enter a code instead' }).click();
     await peers.customer.getByLabel('Shop code').fill('AAAAAAAAAA');
     await peers.customer.getByRole('button', { name: 'Connect to shop' }).click();
     await expect(peers.customer.locator('.alert')).toContainText('expired or unavailable');
+    await peers.customer.getByLabel('Shop code').fill(peers.code);
+    await peers.customer.getByRole('button', { name: 'Connect to shop' }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
+    await expect(method.getByRole('radio', { name: /^Wi-Fi/ })).toBeChecked();
     await peers.operator.setViewportSize({ width: 390, height: 844 });
     expect(await peers.operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await peers.operator.screenshot({ path: 'test-results/droply-print-shop-mobile.png', fullPage: true });
