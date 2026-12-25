@@ -6,16 +6,19 @@ import { FileTransport } from './transfer';
 import { forgetAllDocuments, forgetDocument, localDocument, prepareDocument, rememberDocument, servePrintWindows, type LocalDocument } from './local-document';
 import { printFileError } from './print-limits.mjs';
 
-type Peer = { pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
+export type TransferMode = 'wifi' | 'internet';
+type Peer = { attempt: number; pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
-export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[]) {
-  const latest = useRef({ owned, job, file, jobs }); latest.current = { owned, job, file, jobs };
-  const socket = useRef<Socket | null>(null), peers = useRef(new Map<string, Peer>()), joined = useRef(new Set<string>());
+export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[], mode: TransferMode) {
+  const latest = useRef({ owned, job, file, jobs, mode }); latest.current = { owned, job, file, jobs, mode };
+  const peers = useRef(new Map<string, Peer>());
   const sync = useRef<() => void>(() => {});
+  const retry = useRef<(id: string, mode?: TransferMode) => void>(() => {});
   const [states, setStates] = useState<Record<string, string>>({});
   const setState = (id: string, value: string) => setStates(old => ({ ...old, [id]: value }));
   useEffect(() => {
-    const s = io({ transports: ['websocket'], reconnection: true }); socket.current = s;
+    const s = io({ transports: ['websocket'], reconnection: true });
+    const joined = new Map<string, symbol>();
     const unbind = servePrintWindows();
     const current = (id: string) => {
       const { owned, job, jobs } = latest.current;
@@ -27,36 +30,62 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
       if (peer) { clearTimeout(peer.timer); peer.transport?.dispose(); peer.pc.onconnectionstatechange = null; peer.pc.close(); peers.current.delete(id); }
     };
     const fail = (id: string, error: string) => { clear(id); setState(id, error); };
-    sync.current = () => {
+    const syncJobs = (retryMode?: TransferMode) => {
       if (!s.connected) return;
       const { owned, job, jobs } = latest.current;
       const items = [...(owned ? jobs.filter(active) : []), ...(job && active(job) && !jobs.some(item => item.id === job.id) ? [job] : [])];
       const ids = new Set(items.map(item => item.id));
-      for (const id of joined.current) if (!ids.has(id)) { s.emit('print:leave', { id }); joined.current.delete(id); clear(id); forgetDocument(id); }
-      for (const item of items) if (!joined.current.has(item.id)) {
-        joined.current.add(item.id);
+      for (const id of joined.keys()) if (!ids.has(id)) { s.emit('print:leave', { id }); joined.delete(id); clear(id); forgetDocument(id); }
+      for (const item of items) if (!joined.has(item.id)) {
+        const join = Symbol();
+        joined.set(item.id, join);
         setState(item.id, 'Waiting for the other device. Keep both tabs open.');
-        if (owned && jobs.some(ownedItem => ownedItem.id === item.id) && !localDocument(item.id) && item.received) void api(`jobs/${item.id}/received`, owned.token, { received: false }).catch(() => {});
-        s.timeout(10_000).emitWithAck('print:join', { id: item.id, token: jobs.some(ownedItem => ownedItem.id === item.id) ? owned?.token : item.token }).then(result => {
-          if (result.error) { joined.current.delete(item.id); fail(item.id, result.error); }
-        }).catch(() => { joined.current.delete(item.id); fail(item.id, 'Cannot reach the connection server. Retry when online.'); });
+        const context = current(item.id)!;
+        if (context.receiver && !localDocument(item.id) && item.received) void api(`jobs/${item.id}/received`, context.secret, { received: false }).catch(() => {});
+        const joinFailed = (message: string) => {
+          if (joined.get(item.id) !== join) return;
+          joined.delete(item.id);
+          fail(item.id, message);
+        };
+        const options = context.receiver ? {} : { mode: retryMode ?? latest.current.mode };
+        s.timeout(10_000).emitWithAck('print:join', { id: item.id, token: context.secret, ...options }).then(result => {
+          if (result.error) joinFailed(result.error);
+        }).catch(() => joinFailed('Cannot reach the connection server. Retry when online.'));
       }
     };
-    const resync = setInterval(() => sync.current(), 2000);
-    s.on('connect', () => { joined.current.clear(); sync.current(); });
-    s.on('connect_error', () => { for (const id of joined.current) setState(id, 'Cannot reach the connection server. Check your connection.'); });
-    s.on('disconnect', () => { for (const id of joined.current) fail(id, 'Connection lost. Reconnecting…'); joined.current.clear(); });
+    sync.current = syncJobs;
+    retry.current = (id, mode) => {
+      clear(id);
+      if (s.connected) s.emit('print:leave', { id });
+      joined.delete(id);
+      syncJobs(mode);
+    };
+    const resync = setInterval(syncJobs, 2000);
+    s.on('connect', () => { joined.clear(); syncJobs(); });
+    s.on('connect_error', () => { for (const id of joined.keys()) setState(id, 'Cannot reach the connection server. Check your connection.'); });
+    s.on('disconnect', () => { for (const id of joined.keys()) fail(id, 'Connection lost. Reconnecting…'); joined.clear(); });
     s.on('print:peer-left', ({ id }) => { clear(id); setState(id, localDocument(id) ? 'File received on this device.' : 'The other device disconnected. Keep both tabs open to retry.'); });
-    s.on('print:ready', async ({ id, config, initiator }) => {
+    s.on('print:ready', async ({ id, config, initiator, mode, attempt }) => {
       const context = current(id);
-      if (!context || !active(context.item)) return;
+      if (!context || !active(context.item) || !joined.has(id)) return;
+      const local = mode === 'wifi';
+      const connectionError = local
+        ? 'Could not connect over Wi-Fi. Join the same Wi-Fi or hotspot on both devices, or switch to Internet.'
+        : 'Could not connect over the Internet. Keep both devices online, or try Wi-Fi / hotspot if they are nearby.';
+      let peer: Peer | undefined;
       try {
         if (!window.RTCPeerConnection || !crypto.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.');
-        clear(id); setState(id, 'Connecting directly to the other device…');
-        const pc = new RTCPeerConnection(config), peer: Peer = { pc, candidates: [], signaling: Promise.resolve() }; peers.current.set(id, peer);
+        clear(id);
+        setState(id, local ? 'Connecting over Wi-Fi / hotspot…' : 'Connecting over the Internet…');
+        const pc = new RTCPeerConnection(config);
+        const connection: Peer = { attempt, pc, candidates: [], signaling: Promise.resolve() };
+        peer = connection;
+        peers.current.set(id, connection);
         const attach = (channel: RTCDataChannel) => {
           channel.onopen = () => {
-            clearTimeout(peer.timer);
+            if (peers.current.get(id) !== connection) return;
+            clearTimeout(connection.timer);
+            let lastProgress = '';
             const transport = new FileTransport(channel, {
               offer: files => {
                 const invalid = files.length !== 1 || files[0].name !== context.item.name || files[0].size !== context.item.size || printFileError(files[0]);
@@ -89,10 +118,18 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
                   fail(id, error.message);
                 });
               },
-              progress: value => { if (value.phase !== 'done' || !context.receiver) setState(id, value.phase === 'done' ? 'File sent. Waiting for the shop to check it…' : `${context.receiver ? 'Receiving' : 'Sending'} file… ${Math.floor(value.bytes / Math.max(1, value.total) * 100)}%`); },
+              progress: value => {
+                if (value.phase === 'done' && context.receiver) return;
+                const progress = value.phase === 'done' ? 'File sent. Waiting for the shop to check it…'
+                  : value.phase === 'verifying' ? (context.receiver ? 'Verifying the received file…' : 'Preparing the file for transfer…')
+                  : `${context.receiver ? 'Receiving' : 'Sending'} file… ${Math.floor(value.bytes / Math.max(1, value.total) * 100)}%`;
+                if (progress === lastProgress) return;
+                lastProgress = progress;
+                setState(id, progress);
+              },
               error: message => fail(id, message),
             }, context.receiver);
-            peer.transport = transport;
+            connection.transport = transport;
             if (!context.receiver) {
               const file = latest.current.file;
               if (!file || file.name !== context.item.name || file.size !== context.item.size) { setState(id, 'Select the same document again to transfer it to the shop.'); return; }
@@ -104,20 +141,20 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
           channel.onclose = () => { if (peers.current.get(id) === peer) fail(id, localDocument(id) ? 'File received on this device.' : 'Transfer connection closed. Retry with both tabs open.'); };
           channel.onerror = () => { if (peers.current.get(id) === peer) fail(id, 'Transfer interrupted. Retry with both tabs open.'); };
         };
-        pc.onicecandidate = event => { if (event.candidate) s.emit('print:signal', { id, kind: 'candidate', value: event.candidate.toJSON() }); };
+        pc.onicecandidate = event => { if (event.candidate && peers.current.get(id) === peer) s.emit('print:signal', { id, attempt, kind: 'candidate', value: event.candidate.toJSON() }); };
         pc.ondatachannel = event => attach(event.channel);
-        pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') fail(id, 'Could not connect the devices. Try the same Wi-Fi, or ask the administrator to configure TURN.'); };
-        peer.timer = setTimeout(() => fail(id, 'Connection timed out. Keep both devices online. Some networks require a TURN relay.'), 40_000);
+        pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') fail(id, connectionError); };
+        connection.timer = setTimeout(() => fail(id, connectionError), local ? 15_000 : 40_000);
         if (initiator) {
           attach(pc.createDataChannel('droply-print', { ordered: true }));
           await pc.setLocalDescription(await pc.createOffer());
-          if (peers.current.get(id) === peer) s.emit('print:signal', { id, kind: 'offer', value: pc.localDescription?.toJSON() });
+          if (peers.current.get(id) === peer) s.emit('print:signal', { id, attempt, kind: 'offer', value: pc.localDescription?.toJSON() });
         }
-      } catch (error) { fail(id, (error as Error).message); }
+      } catch (error) { if (!peer || peers.current.get(id) === peer) fail(id, (error as Error).message); }
     });
     s.on('print:signal', message => {
       const peer = peers.current.get(message.id);
-      if (!peer) return;
+      if (!peer || message.attempt !== peer.attempt) return;
       peer.signaling = peer.signaling.then(async () => {
         if (peers.current.get(message.id) !== peer) return;
         if (message.kind === 'candidate') {
@@ -126,14 +163,16 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
           await peer.pc.setRemoteDescription(message.value);
           for (const candidate of peer.candidates) await peer.pc.addIceCandidate(candidate);
           peer.candidates = [];
-          if (message.kind === 'offer') { await peer.pc.setLocalDescription(await peer.pc.createAnswer()); s.emit('print:signal', { id: message.id, kind: 'answer', value: peer.pc.localDescription?.toJSON() }); }
+          if (message.kind === 'offer') {
+            await peer.pc.setLocalDescription(await peer.pc.createAnswer());
+            if (peers.current.get(message.id) === peer) s.emit('print:signal', { id: message.id, attempt: peer.attempt, kind: 'answer', value: peer.pc.localDescription?.toJSON() });
+          }
         }
-      }).catch(() => fail(message.id, 'Could not negotiate the connection. Retry the transfer.'));
+      }).catch(() => { if (peers.current.get(message.id) === peer) fail(message.id, 'Could not negotiate the connection. Retry the transfer.'); });
     });
-    return () => { clearInterval(resync); unbind(); s.removeAllListeners(); s.disconnect(); for (const id of peers.current.keys()) clear(id); joined.current.clear(); forgetAllDocuments(); };
+    return () => { clearInterval(resync); unbind(); s.removeAllListeners(); s.disconnect(); for (const id of peers.current.keys()) clear(id); joined.clear(); forgetAllDocuments(); };
   }, []);
   const key = `${owned?.token || ''}:${job?.id || ''}:${job?.status || ''}:${jobs.map(item => `${item.id}:${item.status}`).join(',')}`;
   useEffect(() => { sync.current(); }, [key]);
-  const retry = (id: string) => { socket.current?.emit('print:leave', { id }); joined.current.delete(id); sync.current(); };
-  return { states, retry };
+  return { states, retry: (id: string, mode?: TransferMode) => retry.current(id, mode) };
 }

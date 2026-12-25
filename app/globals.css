@@ -3,3 +3,19 @@
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important}}@media print{@page{size:A4;margin:10mm}html,body{background:white!important;margin:0;padding:0}.print-document{padding:0;margin:0;max-width:none}.print-toolbar{display:none!important}.print-sheet{height:277mm;margin:0;box-shadow:none}.print-sheet img{max-width:190mm;max-height:277mm;print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 
 .local-word-page{max-width:100%;overflow:auto;background:white;color:#111}.local-word-page section.docx{box-shadow:none!important;margin:0!important;max-width:100%;min-height:0!important}.paper-stage .local-word-page{width:100%;font-size:12px}.local-word-page img{max-width:100%}@media print{.local-word-page{overflow:visible;width:190mm}.local-word-page section.docx{width:190mm!important;height:auto!important;min-height:0!important;box-sizing:border-box}.print-sheet:has(.local-word-page){align-items:flex-start;overflow:hidden}}
+
+.transfer-method { margin: 18px 0; text-align: left; }
+.transfer-method select {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid #dde2d5;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+.transfer-method select:focus-visible { outline: 3px solid #8eaa62; outline-offset: 3px; }
+.transfer-method .muted { margin-top: 6px; }
+.transfer-recovery { margin-bottom: 17px; }
+.transfer-recovery > .secondary { margin-top: 10px; width: 100%; }

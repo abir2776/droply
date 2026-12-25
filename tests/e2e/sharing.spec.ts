@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import JSZip from 'jszip';
@@ -31,6 +32,24 @@ async function upload(customer: Page, png: Buffer, allowEdit = false) {
   await expect(customer.getByRole('heading', { name: 'Waiting for approval' })).toBeVisible();
   return JSON.parse((await customer.evaluate(() => sessionStorage.getItem('droply-job')))!);
 }
+
+test('a large print file transfers over Wi-Fi and downloads byte for byte', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    const method = peers.customer.getByLabel('Transfer method');
+    await expect(method).toHaveValue('internet');
+    await expect(method.locator('option[value="bluetooth"]')).toBeDisabled();
+    await method.selectOption('wifi');
+    const width = 2480, height = 2600, channels = 3;
+    const png = await sharp(randomBytes(width * height * channels), { raw: { width, height, channels } }).png().toBuffer();
+    expect(png.length).toBeGreaterThan(18 * 1024 * 1024);
+    await upload(peers.customer, png, true);
+    const edit = peers.operator.getByRole('button', { name: 'Edit file · download' });
+    const download = peers.operator.waitForEvent('download');
+    await edit.click();
+    expect((await readFile((await (await download).path())!)).equals(png)).toBe(true);
+  } finally { await peers.close(); }
+});
 
 test('customer sends a print-only file, operator approves and prints, completion releases local document pages', async ({ browser, request }) => {
   const peers = await openCounter(browser);

@@ -9,7 +9,9 @@ type Hooks = {
   progress: (value: TransferProgress) => void;
   error: (message: string) => void;
 };
-type Incoming = { files: FileMeta[]; approved: boolean; index: number; chunks: ArrayBuffer[]; bytes: number; completed: number; hash?: string; verifying: boolean };
+type Incoming = { files: FileMeta[]; total: number; approved: boolean; index: number; chunks: ArrayBuffer[]; bytes: number; completed: number; hash?: string; verifying: boolean };
+const FILE_READ_BYTES = 512 * 1024;
+const SEND_BUFFER_HIGH = 1024 * 1024;
 const digest = async (buffer: ArrayBuffer) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)), b => b.toString(16).padStart(2, '0')).join('');
 
 export function fileMeta(file: File): FileMeta {
@@ -33,7 +35,7 @@ export class FileTransport {
   private waiters = new Map<string, { resolve: (value: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   constructor(private channel: RTCDataChannel, private hooks: Hooks, private receiver: boolean) {
     channel.binaryType = 'arraybuffer';
-    channel.bufferedAmountLowThreshold = 128 * 1024;
+    channel.bufferedAmountLowThreshold = SEND_BUFFER_HIGH / 2;
     channel.onmessage = event => { void this.message(event.data).catch(error => this.fail(error instanceof Error ? error.message : 'Invalid transfer data.')); };
   }
   get isBusy() { return this.busy || this.incoming !== null; }
@@ -62,15 +64,16 @@ export class FileTransport {
     if (!item) throw new Error('Unexpected transfer response.');
     clearTimeout(item.timer); this.waiters.delete(key); item.resolve(data);
   }
-  private async drain() {
-    if (this.channel.bufferedAmount <= 512 * 1024) return;
-    await new Promise<void>((resolve, reject) => {
+  private drain() {
+    return new Promise<void>((resolve, reject) => {
       const cleanup = () => { clearTimeout(timer); this.channel.removeEventListener('bufferedamountlow', low); this.channel.removeEventListener('close', closed); };
       const low = () => { cleanup(); resolve(); };
       const closed = () => { cleanup(); reject(new Error('Connection interrupted. Pair again to retry.')); };
       const timer = setTimeout(() => { cleanup(); reject(new Error('Transfer stalled. Check both devices and reconnect.')); }, 30_000);
       this.channel.addEventListener('bufferedamountlow', low);
       this.channel.addEventListener('close', closed);
+      if (this.channel.readyState !== 'open') closed();
+      else if (this.channel.bufferedAmount <= this.channel.bufferedAmountLowThreshold) low();
     });
   }
   async send(files: File[]) {
@@ -89,12 +92,14 @@ export class FileTransport {
         const hash = await digest(await file.arrayBuffer());
         if (this.disposed) throw new Error('Transfer cancelled.');
         this.control({ type: 'file-start', index, hash });
-        for (let offset = 0; offset < file.size; offset += CHUNK_BYTES) {
-          await this.drain();
-          if (this.disposed) throw new Error('Transfer cancelled.');
-          const chunk = await file.slice(offset, offset + CHUNK_BYTES).arrayBuffer();
-          this.channel.send(chunk);
-          sent += chunk.byteLength;
+        for (let offset = 0; offset < file.size; offset += FILE_READ_BYTES) {
+          const block = new Uint8Array(await file.slice(offset, offset + FILE_READ_BYTES).arrayBuffer());
+          for (let start = 0; start < block.length; start += CHUNK_BYTES) {
+            if (this.channel.bufferedAmount >= SEND_BUFFER_HIGH) await this.drain();
+            if (this.disposed) throw new Error('Transfer cancelled.');
+            this.channel.send(block.subarray(start, start + CHUNK_BYTES));
+          }
+          sent += block.byteLength;
           this.hooks.progress({ bytes: sent, total, name: file.name, phase: 'sending' });
         }
         await this.request(`file:${index}`, { type: 'file-end', index });
@@ -112,7 +117,7 @@ export class FileTransport {
     this.control({ type: 'decision', accept });
     if (accept) {
       this.incoming.approved = true;
-      this.hooks.progress({ bytes: 0, total: this.incoming.files.reduce((n, f) => n + f.size, 0), name: this.incoming.files[0].name, phase: 'receiving' });
+      this.hooks.progress({ bytes: 0, total: this.incoming.total, name: this.incoming.files[0].name, phase: 'receiving' });
     } else this.incoming = null;
   }
   private async message(data: unknown) {
@@ -121,7 +126,7 @@ export class FileTransport {
       const t = this.incoming;
       if (!this.receiver || !t?.approved || !t.hash || t.verifying || !data.byteLength || data.byteLength > CHUNK_BYTES || t.bytes + data.byteLength > t.files[t.index].size) throw new Error('Invalid file chunk. Transfer stopped.');
       t.chunks.push(data); t.bytes += data.byteLength;
-      this.hooks.progress({ bytes: t.completed + t.bytes, total: t.files.reduce((n, f) => n + f.size, 0), name: t.files[t.index].name, phase: 'receiving' });
+      this.hooks.progress({ bytes: t.completed + t.bytes, total: t.total, name: t.files[t.index].name, phase: 'receiving' });
       return;
     }
     if (typeof data !== 'string' || data.length > 128_000) throw new Error('Invalid transfer message.');
@@ -136,7 +141,7 @@ export class FileTransport {
     }
     if (m.type === 'offer') {
       if (this.isBusy || !validateManifest(m.files)) throw new Error('Unsupported file list. Transfer stopped.');
-      this.incoming = { files: m.files, approved: false, index: 0, chunks: [], bytes: 0, completed: 0, verifying: false };
+      this.incoming = { files: m.files, total: m.files.reduce((n: number, f: FileMeta) => n + f.size, 0), approved: false, index: 0, chunks: [], bytes: 0, completed: 0, verifying: false };
       this.hooks.offer(m.files);
       return;
     }
@@ -149,7 +154,7 @@ export class FileTransport {
       if (m.index !== t.index || !t.hash || t.bytes !== t.files[t.index].size) throw new Error('Incomplete file. Please retry.');
       t.verifying = true;
       const file = t.files[t.index];
-      this.hooks.progress({ bytes: t.completed + t.bytes, total: t.files.reduce((n, f) => n + f.size, 0), name: file.name, phase: 'verifying' });
+      this.hooks.progress({ bytes: t.completed + t.bytes, total: t.total, name: file.name, phase: 'verifying' });
       // Treat every received file as an opaque download, even HTML and SVG.
       const blob = new Blob(t.chunks, { type: 'application/octet-stream' });
       const actualHash = await digest(await blob.arrayBuffer());

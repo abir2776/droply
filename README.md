@@ -8,12 +8,18 @@ PDFs, Word (.docx), PNG, JPG/JPEG and WebP are read and previewed on the devices
 
 1. Open the site using **trusted HTTPS** on both devices (localhost is allowed for local development). The public HTTP IP address cannot provide the secure browser context required by this implementation.
 2. On the shop computer choose **Shop dashboard**, set the shop name and page prices, and open the counter. Keep this tab open.
-3. The customer scans the QR using their camera app or enters the shop code, then selects a document and presses **Continue**. PDFs open print settings while the file transfers. The shop browser counts PDF pages once the file arrives, and the customer sees the page count and price before sending the request. Keep both tabs open until the shop confirms receipt. Multiple customers can connect to the same shop independently.
+3. The customer scans the QR using their camera app or enters the shop code, selects a document and a **Transfer method**, then presses **Continue**. PDFs open print settings while the file transfers. The shop browser counts PDF pages once the file arrives, and the customer sees the page count and price before sending the request. Keep both tabs open until the shop confirms receipt. Multiple customers can connect to the same shop independently.
 4. Choose colour, sides, page range and copies. **Send to shop** becomes available after receipt. The estimate is selected pages × copies × the shop's B&W/colour rate. Duplex does not halve the price.
 5. The shop previews pages locally. **Approve and print** opens a print window that obtains pages from the dashboard using a same-origin message channel, without HTTP file requests. Allow pop-ups. Use **1 copy / All pages** in the browser dialog, because ranges and copies are already applied. Set duplex, printer colour, paper size and scaling manually.
 6. Confirm physical success using **Mark printed & ready**. Rejection, cancellation, expiry, completion or closing the counter releases the application's local document references and closes peer connections. Print windows clear their pages after observing closure. Saved downloads and OS/printer copies must be deleted manually.
 
 PDFs preserve pagination. Word preview uses browser layout and explicit document page breaks; fonts, pagination and layout can differ from Microsoft Word. Export Word documents to PDF when exact output or page counts matter. Images are limited to 40 megapixels. PDFs are rasterized locally for preview/printing with a maximum 2000-pixel edge. Unsupported or locked documents must be corrected on the customer's device.
+
+### Transfer methods
+
+- **Wi-Fi / hotspot** is usually fastest for large files when both devices share a good local network. The document goes directly between the devices without a relay. Both tabs still need to reach the website for pairing. If the Wi-Fi network blocks devices from reaching each other, switch to Internet in print settings.
+- **Internet** is the default and supports devices on different networks, including mobile data. WebRTC can still use a direct connection, or use the configured TURN relay when needed. Transfer speed depends on both devices' connections.
+- **Bluetooth** appears as unavailable. Web Bluetooth lets supporting browsers connect to Bluetooth Low Energy peripherals. Direct Bluetooth file sharing between a phone and the shop computer would require software outside this website.
 
 ## Privacy, permissions and recovery
 
