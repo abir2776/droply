@@ -1,6 +1,7 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { MAX_PRINT_BYTES } from '../lib/print-limits.mjs';
+import { isPdfName, MAX_PRINT_BYTES } from '../lib/print-limits.mjs';
 const ACTIVE = new Set(['draft', 'pending', 'printing']);
+const validPageCount = pages => Number.isInteger(pages) && pages >= 1 && pages <= 100;
 const token = () => randomBytes(32).toString('hex');
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const equal = (a, b) => typeof a === 'string' && typeof b === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -39,7 +40,7 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
   // Metadata only. Document bytes are never accepted or written by this service.
   const shops = new Map(), jobs = new Map(), rates = new Map();
   const check = (req, secret) => { if (!equal(bearer(req), secret)) throw fail(403, 'You do not have permission to access this request.'); };
-  const info = job => ({ id: job.id, code: job.code, shopCode: job.shopCode, name: job.name, pages: job.pages, size: job.size, received: job.received, status: job.status, settings: job.settings, allowEdit: job.allowEdit, total: job.total, created: job.created, expires: job.expires });
+  const info = job => ({ id: job.id, code: job.code, shopCode: job.shopCode, name: job.name, pages: job.pages, size: job.size, received: job.received, fileError: job.fileError, status: job.status, settings: job.settings, allowEdit: job.allowEdit, total: job.total, created: job.created, expires: job.expires });
   const purge = async (job, status) => {
     job.status = status;
     job.expires = now() + 60 * 60_000;
@@ -113,13 +114,14 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
           const name = typeof data.name === 'string' ? data.name.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 160) : '';
           if (!name || !/\.(pdf|docx|png|jpe?g|webp)$/i.test(name)) throw fail(400, 'Choose a PDF, Word document or image.');
           if (!Number.isSafeInteger(data.size) || data.size < 1 || data.size > MAX_PRINT_BYTES) throw fail(413, 'File is too large. Maximum file size is 20 MB.');
-          if (!Number.isInteger(data.pages) || data.pages < 1 || data.pages > 100) throw fail(400, 'Choose a document with 1 to 100 pages.');
+          const { pages } = data;
+          if (!(pages === null && isPdfName(name)) && !validPageCount(pages)) throw fail(400, 'Choose a document with 1 to 100 pages.');
           const { requestKey } = data;
           if (requestKey !== undefined) {
             if (typeof requestKey !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/.test(requestKey)) throw fail(400, 'Invalid print request.');
             const prior = [...jobs.values()].find(job => job.shopCode === shop.code && job.requestKey === requestKey);
             if (prior) {
-              if (prior.status !== 'draft' || prior.expires <= now() || prior.name !== name || prior.size !== data.size || prior.pages !== data.pages) throw fail(409, 'This request can no longer be opened. Try again.');
+              if (prior.status !== 'draft' || prior.expires <= now() || prior.name !== name || prior.size !== data.size || (pages !== null && prior.pages !== pages)) throw fail(409, 'This request can no longer be opened. Try again.');
               send(res, 200, { ...info(prior), token: prior.token }); return true;
             }
           }
@@ -140,7 +142,17 @@ export async function createPrintQueue({ origins = [], dev = false, now = Date.n
         if (parts[2] === 'received' && req.method === 'POST' && parts.length === 3) {
           if (!owner || !ACTIVE.has(job.status)) throw fail(409, 'Only the shop can confirm receipt of an active file.');
           const data = await json(req);
+          if (!ACTIVE.has(job.status)) throw fail(409, 'This request is closed.');
           if (typeof data.received !== 'boolean') throw fail(400, 'Invalid receipt.');
+          if (data.received) {
+            const pages = data.pages === undefined ? job.pages : data.pages;
+            if (!validPageCount(pages)) throw fail(400, 'Choose a document with 1 to 100 pages.');
+            if (job.pages !== null && job.pages !== pages) throw fail(409, 'The page count does not match this print request.');
+            job.pages = pages;
+          } else if (data.error !== undefined && (typeof data.error !== 'string' || data.error.length > 200)) {
+            throw fail(400, 'Invalid document error.');
+          }
+          job.fileError = data.received ? undefined : data.error;
           job.received = data.received; send(res, 200, info(job)); return true;
         }
         if (parts[2] === 'submit' && req.method === 'POST' && parts.length === 3) {

@@ -201,26 +201,37 @@ for (const format of ['pdf', 'docx']) test(`${format} page counts and previews r
   } finally { await peers.close(); }
 });
 
-test('a silent PDF worker stops page checking and a retry opens print settings', async ({ browser }) => {
+test('PDF settings open while the shop PDF worker is stalled and a retry confirms the page count', async ({ browser }) => {
   const peers = await openCounter(browser);
   try {
     const workerUrl = '**/pdfjs/*/pdf.worker.min.mjs';
-    await peers.customer.route(workerUrl, route => route.fulfill({
+    let customerWorkerRequests = 0;
+    await peers.customer.route(workerUrl, route => {
+      customerWorkerRequests++;
+      return route.abort();
+    });
+    await peers.operator.route(workerUrl, route => route.fulfill({
       contentType: 'text/javascript',
       headers: { 'cache-control': 'no-store' },
       body: 'self.onmessage = () => {};',
     }));
-    await peers.customer.clock.install();
+    await peers.operator.clock.install();
     await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'retry.pdf', mimeType: 'application/pdf', buffer: pdfFixture() });
-    const workerRequest = peers.customer.waitForResponse(response => response.url().endsWith('/pdf.worker.min.mjs'));
+    const workerRequest = peers.operator.waitForResponse(response => response.url().endsWith('/pdf.worker.min.mjs'));
     await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Make it your print.' })).toBeVisible();
+    await expect(peers.customer.getByText('Waiting for the shop to count PDF pages')).toBeVisible();
+    await expect(peers.customer.getByRole('button', { name: 'Send to shop' })).toBeDisabled();
+    await peers.customer.getByLabel('Copies').fill('3');
     await workerRequest;
-    await expect(peers.customer.getByRole('button', { name: /Checking pages on your device/ })).toBeDisabled();
-    await peers.customer.clock.fastForward(16_000);
+    await peers.operator.clock.fastForward(26_000);
     await expect(peers.customer.locator('.alert[role=alert]')).toContainText('Checking this file took too long');
-    await peers.customer.unroute(workerUrl);
-    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await peers.operator.unroute(workerUrl);
+    await peers.customer.getByRole('button', { name: 'Retry device connection' }).click();
     await expect(peers.customer.getByText('2 pages detected')).toBeVisible();
+    await expect(peers.customer.locator('.cost-row>strong')).toHaveText('৳12');
+    await expect(peers.customer.getByRole('button', { name: 'Send to shop' })).toBeEnabled();
+    expect(customerWorkerRequests).toBe(0);
   } finally { await peers.close(); }
 });
 

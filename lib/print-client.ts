@@ -1,7 +1,7 @@
 import { localPage } from './local-document';
 export type Shop = { code: string; name: string; bw: number; colour: number; expires: number; token?: string };
 export type PrintSettings = { colour: 'bw' | 'colour'; sides: 'single' | 'double'; range: string; copies: number };
-export type Job = { id: string; code: string; shopCode: string; name: string; size: number; pages: number; received: boolean; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; expires: number; token?: string };
+export type Job = { id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; expires: number; token?: string };
 export const labels: Record<Job['status'], string> = { draft: 'Choose print settings', pending: 'Needs approval', printing: 'Printing', ready: 'Ready to collect', rejected: 'Rejected', cancelled: 'Cancelled', expired: 'Expired' };
 export const money = (value: number) => `৳${value.toLocaleString('en-BD', { maximumFractionDigits: 2 })}`;
 export async function api<T>(url: string, secret?: string, data?: object | FormData, method?: string): Promise<T> {

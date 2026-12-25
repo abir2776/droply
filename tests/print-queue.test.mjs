@@ -54,6 +54,27 @@ test('size checks accept exactly 20 MB, reject larger selections and invalid fil
   assert.equal((await request(`shops/${shop.code}/jobs`, null, { name: 'run.html', size: 100, pages: 1 })).status, 400);
 });
 
+test('PDF settings open before the shop confirms the page count', async t => {
+  const { request, shop, create, received, submit } = await setup(t);
+  const draft = { pages: null, requestKey: 'e4f76fce-30fa-4d21-afa8-9e56e547ace9' };
+  const job = await create(draft);
+  assert.equal(job.pages, null);
+  assert.equal((await submit(job)).status, 409);
+  assert.equal((await received(job)).status, 400);
+  assert.equal((await request(`jobs/${job.id}/received`, job.token, { received: true, pages: 2 })).status, 409);
+  const fail = await request(`jobs/${job.id}/received`, shop.token, { received: false, error: 'Could not read this PDF.' });
+  assert.equal((await fail.json()).fileError, 'Could not read this PDF.');
+  const receive = await request(`jobs/${job.id}/received`, shop.token, { received: true, pages: 3 });
+  const ready = await receive.json();
+  assert.equal(ready.pages, 3);
+  assert.equal(ready.received, true);
+  assert.equal(ready.fileError, undefined);
+  const retry = await request(`shops/${shop.code}/jobs`, null, { name: 'notes.pdf', size: 200, ...draft });
+  assert.equal((await retry.json()).id, job.id);
+  assert.equal((await request(`jobs/${job.id}/received`, shop.token, { received: true, pages: 4 })).status, 409);
+  assert.equal((await (await submit(job)).json()).total, 12);
+});
+
 test('shop isolation, consent changes, authenticated connection roles and forged settings', async t => {
   const { queue, request, shop, create, received, submit } = await setup(t);
   const other = await (await request('shops', null, { name: 'Other', bw: 1, colour: 5 })).json();

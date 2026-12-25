@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { api, type Job, type Shop } from './print-client';
 import { FileTransport } from './transfer';
-import { forgetAllDocuments, forgetDocument, localDocument, prepareDocument, rememberDocument, servePrintWindows } from './local-document';
+import { forgetAllDocuments, forgetDocument, localDocument, prepareDocument, rememberDocument, servePrintWindows, type LocalDocument } from './local-document';
 import { printFileError } from './print-limits.mjs';
 
 type Peer = { pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
@@ -65,11 +65,23 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
               received: received => {
                 URL.revokeObjectURL(received.url);
                 void (async () => {
-                  const document = await prepareDocument(new File([received.blob], received.name, { type: received.type }));
+                  let document: LocalDocument;
+                  try {
+                    document = await prepareDocument(new File([received.blob], received.name, { type: received.type }));
+                    if (context.item.pages !== null && document.pages !== context.item.pages) {
+                      document.dispose();
+                      throw new Error('Page count differs between devices. Choose a fresh copy of the document.');
+                    }
+                  } catch (error) {
+                    if (peers.current.get(id) === peer) {
+                      const message = error instanceof Error ? error.message : 'The shop could not read the document.';
+                      await api(`jobs/${id}/received`, context.secret, { received: false, error: message.slice(0, 200) }).catch(() => {});
+                    }
+                    throw error;
+                  }
                   if (peers.current.get(id) !== peer) { document.dispose(); return; }
-                  if (document.pages !== context.item.pages) { document.dispose(); throw new Error('Page count differs between devices. Export the document as PDF and try again.'); }
                   rememberDocument(id, document, context.secret);
-                  await api(`jobs/${id}/received`, context.secret, { received: true });
+                  await api(`jobs/${id}/received`, context.secret, { received: true, pages: document.pages });
                   if (peers.current.get(id) === peer) setState(id, 'File received on this device.');
                 })().catch(error => {
                   if (peers.current.get(id) !== peer) return;

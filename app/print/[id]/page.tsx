@@ -30,6 +30,7 @@ export default function PrintPage({ params }: { params: Promise<{ id: string }> 
           } catch { if (mounted) { controller.abort(); clear(); setError('Connection lost. Close this window and reopen it from the dashboard.'); if (timer) clearInterval(timer); } }
           finally { checking = false; }
         }, 2000);
+        if (item.pages === null) throw new Error('The shop is still checking this document.');
         const pages = pageNumbers(item.settings.range, item.pages);
         for (const [i, page] of pages.entries()) {
           if (controller.signal.aborted) return;

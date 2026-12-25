@@ -1,4 +1,4 @@
-import { printFileError } from './print-limits.mjs';
+import { isPdfName, printFileError } from './print-limits.mjs';
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
 
 export type LocalPage = { image?: Blob; html?: string };
@@ -21,7 +21,7 @@ export async function prepareDocument(file: File): Promise<LocalDocument> {
     timer = setTimeout(() => {
       reject(new Error('Checking this file took too long. Retry or choose another file.'));
       controller.abort();
-    }, 15_000);
+    }, isPdfName(file.name) ? 25_000 : 15_000);
   });
   try {
     return await Promise.race([openDocument(file, signal), timeout]);
@@ -31,7 +31,10 @@ export async function prepareDocument(file: File): Promise<LocalDocument> {
 }
 
 async function openPdf(file: File, signal: AbortSignal): Promise<LocalDocument> {
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const [pdfjs, bytes] = await Promise.all([
+    import('pdfjs-dist/legacy/build/pdf.mjs'),
+    file.arrayBuffer(),
+  ]);
   signal.throwIfAborted();
   const assets = `/pdfjs/${pdfjs.version}/`;
   const port = new Worker(`${assets}pdf.worker.min.mjs`, { type: 'module' });
@@ -64,22 +67,10 @@ async function openPdf(file: File, signal: AbortSignal): Promise<LocalDocument> 
     dispose();
   };
   signal.addEventListener('abort', abort, { once: true });
-  class FileRange extends pdfjs.PDFDataRangeTransport {
-    requestDataRange(begin: number, end: number) {
-      void file.slice(begin, end).arrayBuffer().then(bytes => {
-        if (!disposed) this.onDataRange(begin, new Uint8Array(bytes));
-      }).catch(() => {
-        if (!disposed) fail(new Error('Could not read the selected PDF. Select the file again.'));
-      });
-    }
-  }
   try {
     loading = pdfjs.getDocument({
       worker,
-      range: new FileRange(file.size, null, true),
-      // Read the page tree on demand without loading the page images first.
-      disableAutoFetch: true,
-      disableStream: true,
+      data: new Uint8Array(bytes),
       cMapUrl: `${assets}cmaps/`,
       cMapPacked: true,
       standardFontDataUrl: `${assets}standard_fonts/`,
