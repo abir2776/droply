@@ -63,33 +63,32 @@ test('file messages cannot be relayed through signaling and disconnected peers c
   assert.equal((await ready).id, job.id);
 });
 
-test('customer can switch from direct Wi-Fi to Internet on the same request', async t => {
+test('print requests always use Internet, including older clients that send a Wi-Fi preference', async t => {
   const { connect, job, shop } = await setup(t, { TURN_HOST: 'turn.example.test', TURN_SECRET: 'test', FORCE_TURN: 'true' });
   const [operator, customer] = await Promise.all([connect(), connect()]);
   const operatorJoin = { id: job.id, token: shop.token };
   const customerJoin = { id: job.id, token: job.token };
-  assert.match((await ack(customer, 'print:join', { ...customerJoin, mode: 'bluetooth' })).error, /Choose Wi-Fi/);
-  await ack(operator, 'print:join', { ...operatorJoin, mode: 'internet' });
-  const operatorWiFi = once(operator, 'print:ready'), customerWiFi = once(customer, 'print:ready');
-  await ack(customer, 'print:join', { ...customerJoin, mode: 'wifi' });
-  const wifi = await customerWiFi;
-  assert.equal(wifi.mode, 'wifi');
-  assert.deepEqual(wifi.config, { iceServers: [] });
-  assert.equal((await operatorWiFi).attempt, wifi.attempt);
+  await ack(operator, 'print:join', operatorJoin);
+  const operatorFirstReady = once(operator, 'print:ready'), customerFirstReady = once(customer, 'print:ready');
+  assert.equal((await ack(customer, 'print:join', { ...customerJoin, mode: 'wifi' })).ok, true);
+  const first = await customerFirstReady;
+  assert.equal(first.mode, 'internet');
+  assert.equal(first.config.iceTransportPolicy, 'relay');
+  assert.deepEqual((await operatorFirstReady).config, first.config);
 
   customer.emit('print:leave', { id: job.id });
   const operatorInternet = once(operator, 'print:ready'), customerInternet = once(customer, 'print:ready');
-  await ack(customer, 'print:join', { ...customerJoin, mode: 'internet' });
+  assert.equal((await ack(customer, 'print:join', customerJoin)).ok, true);
   const internet = await customerInternet;
   assert.equal(internet.mode, 'internet');
   assert.equal(internet.config.iceTransportPolicy, 'relay');
   assert.match(internet.config.iceServers[1].urls[0], /turn\.example\.test/);
   assert.deepEqual((await operatorInternet).config, internet.config);
-  assert.notEqual(wifi.attempt, internet.attempt);
+  assert.notEqual(first.attempt, internet.attempt);
 
   const forwarded = once(operator, 'print:signal');
   const offer = { id: job.id, kind: 'offer', value: { type: 'offer', sdp: 'v=0\r\na=test' } };
-  customer.emit('print:signal', { ...offer, attempt: wifi.attempt });
+  customer.emit('print:signal', { ...offer, attempt: first.attempt });
   customer.emit('print:signal', { ...offer, attempt: internet.attempt });
   assert.equal((await forwarded).attempt, internet.attempt);
 });

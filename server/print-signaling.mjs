@@ -23,20 +23,17 @@ export function attachPrintSignaling(io, queue, { env = process.env } = {}) {
         if (typeof ack !== 'function' || !data || typeof data.id !== 'string' || typeof data.token !== 'string') return;
         if (socket.data.printJobs.size >= 20 && !socket.data.printJobs.has(data.id)) throw new Error('Too many active connections.');
         const { role } = queue.authenticate(data.id, data.token);
-        const mode = data.mode === undefined ? 'internet' : data.mode;
-        if (role === 'customer' && mode !== 'wifi' && mode !== 'internet') throw new Error('Choose Wi-Fi / hotspot or Internet.');
         const pair = pairs.get(data.id) || {};
         if (pair[role] && pair[role] !== socket.id) throw new Error('This request is already connected in another tab.');
         const already = pair[role] === socket.id;
-        if (!already && role === 'customer') pair.mode = mode;
         pair[role] = socket.id; pairs.set(data.id, pair);
         socket.data.printJobs.set(data.id, { token: data.token, role });
         ack({ ok: true });
         if (pair.shop && pair.customer && !already) {
-          const config = makeIceConfig(pair.mode, env);
+          const config = makeIceConfig('internet', env);
           pair.attempt = ++nextAttempt;
           for (const side of ['shop', 'customer']) io.sockets.sockets.get(pair[side])?.emit('print:ready', {
-            id: data.id, config, mode: pair.mode, attempt: pair.attempt, initiator: side === 'customer',
+            id: data.id, config, mode: 'internet', attempt: pair.attempt, initiator: side === 'customer',
           });
         }
       } catch (error) { if (typeof ack === 'function') ack({ error: error.message }); }

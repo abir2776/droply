@@ -6,14 +6,14 @@ import { FileTransport } from './transfer';
 import { forgetAllDocuments, forgetDocument, localDocument, prepareDocument, rememberDocument, servePrintWindows, type LocalDocument } from './local-document';
 import { printFileError } from './print-limits.mjs';
 
-export type TransferMode = 'wifi' | 'internet';
 type Peer = { attempt: number; pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
-export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[], mode: TransferMode) {
-  const latest = useRef({ owned, job, file, jobs, mode }); latest.current = { owned, job, file, jobs, mode };
+const connectionError = 'Could not connect to the shop over the Internet. Keep both tabs open, check both devices are online, and retry.';
+export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[]) {
+  const latest = useRef({ owned, job, file, jobs }); latest.current = { owned, job, file, jobs };
   const peers = useRef(new Map<string, Peer>());
   const sync = useRef<() => void>(() => {});
-  const retry = useRef<(id: string, mode?: TransferMode) => void>(() => {});
+  const retry = useRef<(id: string) => void>(() => {});
   const [states, setStates] = useState<Record<string, string>>({});
   const setState = (id: string, value: string) => setStates(old => ({ ...old, [id]: value }));
   useEffect(() => {
@@ -30,7 +30,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
       if (peer) { clearTimeout(peer.timer); peer.transport?.dispose(); peer.pc.onconnectionstatechange = null; peer.pc.close(); peers.current.delete(id); }
     };
     const fail = (id: string, error: string) => { clear(id); setState(id, error); };
-    const syncJobs = (retryMode?: TransferMode) => {
+    const syncJobs = () => {
       if (!s.connected) return;
       const { owned, job, jobs } = latest.current;
       const items = [...(owned ? jobs.filter(active) : []), ...(job && active(job) && !jobs.some(item => item.id === job.id) ? [job] : [])];
@@ -47,36 +47,31 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
           joined.delete(item.id);
           fail(item.id, message);
         };
-        const options = context.receiver ? {} : { mode: retryMode ?? latest.current.mode };
-        s.timeout(10_000).emitWithAck('print:join', { id: item.id, token: context.secret, ...options }).then(result => {
+        s.timeout(10_000).emitWithAck('print:join', { id: item.id, token: context.secret }).then(result => {
           if (result.error) joinFailed(result.error);
         }).catch(() => joinFailed('Cannot reach the connection server. Retry when online.'));
       }
     };
     sync.current = syncJobs;
-    retry.current = (id, mode) => {
+    retry.current = id => {
       clear(id);
       if (s.connected) s.emit('print:leave', { id });
       joined.delete(id);
-      syncJobs(mode);
+      syncJobs();
     };
     const resync = setInterval(syncJobs, 2000);
     s.on('connect', () => { joined.clear(); syncJobs(); });
     s.on('connect_error', () => { for (const id of joined.keys()) setState(id, 'Cannot reach the connection server. Check your connection.'); });
     s.on('disconnect', () => { for (const id of joined.keys()) fail(id, 'Connection lost. Reconnecting…'); joined.clear(); });
     s.on('print:peer-left', ({ id }) => { clear(id); setState(id, localDocument(id) ? 'File received on this device.' : 'The other device disconnected. Keep both tabs open to retry.'); });
-    s.on('print:ready', async ({ id, config, initiator, mode, attempt }) => {
+    s.on('print:ready', async ({ id, config, initiator, attempt }) => {
       const context = current(id);
       if (!context || !active(context.item) || !joined.has(id)) return;
-      const local = mode === 'wifi';
-      const connectionError = local
-        ? 'Could not connect over Wi-Fi. Join the same Wi-Fi or hotspot on both devices, or switch to Internet.'
-        : 'Could not connect over the Internet. Keep both devices online, or try Wi-Fi / hotspot if they are nearby.';
       let peer: Peer | undefined;
       try {
         if (!window.RTCPeerConnection || !crypto.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.');
         clear(id);
-        setState(id, local ? 'Connecting over Wi-Fi / hotspot…' : 'Connecting over the Internet…');
+        setState(id, 'Connecting over the Internet…');
         const pc = new RTCPeerConnection(config);
         const connection: Peer = { attempt, pc, candidates: [], signaling: Promise.resolve() };
         peer = connection;
@@ -144,7 +139,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
         pc.onicecandidate = event => { if (event.candidate && peers.current.get(id) === peer) s.emit('print:signal', { id, attempt, kind: 'candidate', value: event.candidate.toJSON() }); };
         pc.ondatachannel = event => attach(event.channel);
         pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') fail(id, connectionError); };
-        connection.timer = setTimeout(() => fail(id, connectionError), local ? 15_000 : 40_000);
+        connection.timer = setTimeout(() => fail(id, connectionError), 40_000);
         if (initiator) {
           attach(pc.createDataChannel('droply-print', { ordered: true }));
           await pc.setLocalDescription(await pc.createOffer());
@@ -174,5 +169,5 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
   }, []);
   const key = `${owned?.token || ''}:${job?.id || ''}:${job?.status || ''}:${jobs.map(item => `${item.id}:${item.status}`).join(',')}`;
   useEffect(() => { sync.current(); }, [key]);
-  return { states, retry: (id: string, mode?: TransferMode) => retry.current(id, mode) };
+  return { states, retry: (id: string) => retry.current(id) };
 }
