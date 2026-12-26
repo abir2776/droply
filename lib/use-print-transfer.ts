@@ -3,13 +3,13 @@ import { useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { api, type Job, type Shop } from './print-client';
 import { FileTransport } from './transfer';
-import { forgetAllDocuments, forgetDocument, localDocument, prepareDocument, rememberDocument, servePrintWindows, type LocalDocument } from './local-document';
+import { forgetAllDocuments, forgetDocument, localDocument, prepareDocument, rememberDocument, type LocalDocument } from './local-document';
 import { printFileError } from './print-limits.mjs';
 
 type Peer = { attempt: number; pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
 const connectionError = 'Could not connect to the shop over the Internet. Keep both tabs open, check both devices are online, and retry.';
-export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[]) {
+export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[], accountEmail?: string | null) {
   const latest = useRef({ owned, job, file, jobs }); latest.current = { owned, job, file, jobs };
   const peers = useRef(new Map<string, Peer>());
   const sync = useRef<() => void>(() => {});
@@ -17,13 +17,13 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
   const [states, setStates] = useState<Record<string, string>>({});
   const setState = (id: string, value: string) => setStates(old => ({ ...old, [id]: value }));
   useEffect(() => {
-    const s = io({ transports: ['websocket'], reconnection: true });
+    const s = io({ transports: ['websocket'], addTrailingSlash: false, reconnection: true });
     const joined = new Map<string, symbol>();
-    const unbind = servePrintWindows();
+    const receivedIds = new Set<string>();
     const current = (id: string) => {
       const { owned, job, jobs } = latest.current;
-      if (owned) { const item = jobs.find(item => item.id === id); if (item) return { item, secret: owned.token!, receiver: true }; }
       if (job?.id === id) return { item: job, secret: job.token!, receiver: false };
+      if (owned) { const item = jobs.find(item => item.id === id); if (item) return { item, secret: undefined, receiver: true }; }
     };
     const clear = (id: string) => {
       const peer = peers.current.get(id);
@@ -31,11 +31,12 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
     };
     const fail = (id: string, error: string) => { clear(id); setState(id, error); };
     const syncJobs = () => {
-      if (!s.connected) return;
       const { owned, job, jobs } = latest.current;
       const items = [...(owned ? jobs.filter(active) : []), ...(job && active(job) && !jobs.some(item => item.id === job.id) ? [job] : [])];
       const ids = new Set(items.map(item => item.id));
-      for (const id of joined.keys()) if (!ids.has(id)) { s.emit('print:leave', { id }); joined.delete(id); clear(id); forgetDocument(id); }
+      for (const id of joined.keys()) if (!ids.has(id)) { if (s.connected) s.emit('print:leave', { id }); joined.delete(id); clear(id); }
+      for (const id of receivedIds) if (!ids.has(id)) { receivedIds.delete(id); forgetDocument(id); }
+      if (!s.connected) return;
       for (const item of items) if (!joined.has(item.id)) {
         const join = Symbol();
         joined.set(item.id, join);
@@ -104,7 +105,8 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
                     throw error;
                   }
                   if (peers.current.get(id) !== peer) { document.dispose(); return; }
-                  rememberDocument(id, document, context.secret);
+                  rememberDocument(id, document);
+                  receivedIds.add(id);
                   await api(`jobs/${id}/received`, context.secret, { received: true, pages: document.pages });
                   if (peers.current.get(id) === peer) setState(id, 'File received on this device.');
                 })().catch(error => {
@@ -165,9 +167,9 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
         }
       }).catch(() => { if (peers.current.get(message.id) === peer) fail(message.id, 'Could not negotiate the connection. Retry the transfer.'); });
     });
-    return () => { clearInterval(resync); unbind(); s.removeAllListeners(); s.disconnect(); for (const id of peers.current.keys()) clear(id); joined.clear(); forgetAllDocuments(); };
-  }, []);
-  const key = `${owned?.token || ''}:${job?.id || ''}:${job?.status || ''}:${jobs.map(item => `${item.id}:${item.status}`).join(',')}`;
+    return () => { clearInterval(resync); s.removeAllListeners(); s.disconnect(); for (const id of peers.current.keys()) clear(id); joined.clear(); forgetAllDocuments(); };
+  }, [accountEmail]);
+  const key = `${owned?.code || ''}:${job?.id || ''}:${job?.status || ''}:${jobs.map(item => `${item.id}:${item.status}`).join(',')}`;
   useEffect(() => { sync.current(); }, [key]);
   return { states, retry: (id: string) => retry.current(id) };
 }

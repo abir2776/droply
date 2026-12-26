@@ -11,7 +11,7 @@ export default defineConfig({
     launchOptions: { executablePath: process.env.CHROME_PATH || '/opt/google/chrome/chrome', args: ['--no-sandbox'] },
   },
   webServer: {
-    command: 'npm start',
+    command: 'node server.mjs',
     url: 'http://127.0.0.1:3200/api/health',
     env: { PORT: '3200', HOSTNAME: '127.0.0.1', APP_ORIGIN: 'http://127.0.0.1:3200' },
     reuseExistingServer: false,

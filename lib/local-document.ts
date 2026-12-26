@@ -3,12 +3,13 @@ import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
 
 export type LocalPage = { image?: Blob; html?: string };
 export type LocalDocument = { file: File; pages: number; page: (number: number) => Promise<LocalPage>; dispose: () => void };
-const documents = new Map<string, { document: LocalDocument; secret: string }>();
-export function rememberDocument(id: string, document: LocalDocument, secret: string) {
-  forgetDocument(id); documents.set(id, { document, secret });
+const documents = new Map<string, LocalDocument>();
+export function rememberDocument(id: string, document: LocalDocument) {
+  forgetDocument(id);
+  documents.set(id, document);
 }
-export function localDocument(id: string) { return documents.get(id)?.document; }
-export function forgetDocument(id: string) { documents.get(id)?.document.dispose(); documents.delete(id); }
+export function localDocument(id: string) { return documents.get(id); }
+export function forgetDocument(id: string) { documents.get(id)?.dispose(); documents.delete(id); }
 export function forgetAllDocuments() { for (const id of documents.keys()) forgetDocument(id); }
 
 export async function prepareDocument(file: File): Promise<LocalDocument> {
@@ -133,34 +134,4 @@ async function openDocument(file: File, signal: AbortSignal): Promise<LocalDocum
     release();
   }
   return { file, pages: 1, dispose: () => {}, page: async () => ({ image: new Blob([file], { type: extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : `image/${extension}` }) }) };
-}
-
-export async function localPage(id: string, page: number, secret: string): Promise<LocalPage> {
-  const entry = documents.get(id);
-  if (entry) {
-    if (entry.secret !== secret) throw new Error('You do not have permission to view this document.');
-    return entry.document.page(page);
-  }
-  if (!window.opener) throw new Error('File is not in this browser. Keep the shop dashboard and customer tab open to transfer it again.');
-  return new Promise((resolve, reject) => {
-    const channel = new MessageChannel();
-    const timer = setTimeout(() => { channel.port1.close(); reject(new Error('Keep the shop dashboard open, then retry printing.')); }, 30_000);
-    channel.port1.onmessage = event => { clearTimeout(timer); channel.port1.close(); if (event.data.error) reject(new Error(event.data.error)); else resolve(event.data.page); };
-    window.opener.postMessage({ type: 'droply:local-page', id, page, secret }, location.origin, [channel.port2]);
-  });
-}
-
-export function servePrintWindows() {
-  const handle = async (event: MessageEvent) => {
-    if (event.origin !== location.origin || event.data?.type !== 'droply:local-page' || !event.ports[0]) return;
-    const port = event.ports[0], { id, page, secret } = event.data;
-    try {
-      const entry = documents.get(id);
-      if (!entry || entry.secret !== secret || !Number.isInteger(page) || page < 1 || page > entry.document.pages) throw new Error('File is unavailable in the shop browser. Transfer it again from the customer’s device.');
-      port.postMessage({ page: await entry.document.page(page) });
-    } catch (error) { port.postMessage({ error: (error as Error).message }); }
-    finally { port.close(); }
-  };
-  window.addEventListener('message', handle);
-  return () => window.removeEventListener('message', handle);
 }

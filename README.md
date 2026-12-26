@@ -1,131 +1,82 @@
-# Scaprin
+# Scaprin · Scan to Print
 
-Customers scan a shop QR, select one document, choose settings and send a print request. **Document contents transfer through an encrypted WebRTC data channel between the customer browser and the shop browser. The application server stores queue metadata in memory and relays connection descriptions; it does not accept, render, store or serve document files.**
+Scaprin sends print requests from a customer’s device to the shop computer. Django and PostgreSQL manage accounts, permanent QR codes, printer defaults, office membership and print queue metadata. WebRTC carries document contents between browsers. The backend does not receive or store the document.
 
-PDFs, Word (.docx), PNG, JPG/JPEG and WebP are read and previewed on the devices. Limits: **20 MB per original file, 100 source pages, 20 copies, 200 output pages including copies**. Oversized selections and dropped files show an immediate error before any request or transfer. The receiving browser checks the file size and verifies its SHA-256 hash. The limit bounds browser memory and processing, even though files are not stored on the server.
+## Use Scaprin
 
-## Use it
+1. On the computer connected to the printer, open **Shop dashboard**. Register with email and password or continue with Google if it is configured. Register a shop or office counter and set its name, contact details, paper size, sides, colour and per-page prices.
+2. Share the permanent QR. Customers at a shop can scan it or enter its code. For a private office, open **Counter settings → Office access** and give each employee a one-use invitation. Employees sign in before they accept and can reuse the office QR afterward. The admin manages the print queue and can remove employee access.
+3. The customer selects a PDF, DOCX, PNG, JPEG or WebP, then chooses colour, sides, range and copies. Both browsers stay open until the shop receives the file. The quote is based on selected pages × copies × the price per page.
+4. Connect the Windows printer app on the shop laptop using the setup below. Select **Approve and print** to submit to the chosen printer. Scaprin sends the requested paper, sides, colour, page range and copies.
+5. Select **Mark printed & ready** after checking the printer. The customer can choose **Print another file** to use the same QR or **Back to home** to choose a different counter.
 
-1. Open the site using **trusted HTTPS** on both devices (localhost is allowed for local development). The public HTTP IP address cannot provide the secure browser context required by this implementation.
-2. On the shop computer choose **Shop dashboard**, set the shop name and page prices, and open the counter. Keep this tab open.
-3. The customer scans the shop QR or enters the shop code, selects a document and presses **Continue**. The transfer starts automatically. PDFs open print settings while the file transfers. The shop browser counts PDF pages once the file arrives, and the customer sees the page count and price before sending the request. Keep both tabs open until the shop confirms receipt. Multiple customers can connect to the same shop independently.
-4. Choose colour, sides, page range and copies. **Send to shop** becomes available after receipt. The estimate is selected pages × copies × the shop's B&W/colour rate. Duplex does not halve the price.
-5. The shop previews pages locally. **Approve and print** opens a print window that obtains pages from the dashboard using a same-origin message channel, without HTTP file requests. Allow pop-ups. Use **1 copy / All pages** in the browser dialog, because ranges and copies are already applied. Set duplex, printer colour, paper size and scaling manually.
-6. Confirm physical success using **Mark printed & ready**. Rejection, cancellation, expiry, completion or closing the counter releases the application's local document references and closes peer connections. Print windows clear their pages after observing closure. Saved downloads and OS/printer copies must be deleted manually.
+The app accepts documents up to 20 MB, 100 source pages, 20 copies and 200 printed pages including copies. PDF pages preserve pagination. DOCX layout depends on browser fonts and explicit page breaks. Use PDF when exact pagination matters. The app’s original download button follows the customer’s consent.
 
-PDFs preserve pagination. Word preview uses browser layout and explicit document page breaks; fonts, pagination and layout can differ from Microsoft Word. Export Word documents to PDF when exact output or page counts matter. Images are limited to 40 megapixels. PDFs are rasterized locally for preview/printing with a maximum 2000-pixel edge. Unsupported or locked documents must be corrected on the customer's device.
+### Connect a Windows printer
 
-## Privacy, permissions and recovery
+On the shop laptop, download **Scaprin Print for Windows** from the dashboard. Extract the ZIP and run **Scaprin Print.exe**. Choose an installed physical printer, select **Use this printer**, and copy the connection key. Paste it into **Connect printer** on scaprin.com. Allow access to apps on your device if Chrome or Edge asks. Keep the Windows app and the dashboard open. This is a one-time connection for that browser profile.
 
-- The server receives filenames, sizes, page counts, settings, status and connection information. These are metadata; document contents do not use the HTTP API or Socket.IO. API JSON bodies are bounded to 4 KB and signaling messages to 48 KB. WebRTC file chunks use a separate browser-to-browser data channel.
-- Direct connections are attempted first. When configured, TURN may relay encrypted WebRTC traffic without storing document files. Some mobile networks or isolated Wi-Fi networks require TURN. HTTPS alone does not guarantee that peers can connect.
-- The original document resides in the receiving browser's memory for local preview and printing. It is not persisted in IndexedDB, localStorage or on the application server. Browser internals and OS memory management may use their own caches/swap.
-- **Allow shop to edit & download** controls the app's download button. The customer can enable/revoke it while the request is active. Because the receiving device has the original bytes, this cannot prevent a person controlling that device from extracting or saving them outside the app. It is not server-enforced original-file protection or DRM. Screenshots, Save as PDF, browser tooling and printer spooling cannot be prevented.
-- Shop and customer keys are stored in their original tab's `sessionStorage`. Do not share the operator browser profile. Only authenticated matching peers can exchange connection descriptions for a request.
-- A draft expires after 15 minutes, submitted requests after one hour and shop codes after eight hours. Closed request metadata remains for up to an hour. Closing a counter expires its active requests. A server restart loses all queue metadata.
-- Refreshing the shop tab loses its in-memory files. Active requests attempt to transfer again while the customer tab remains open. Refreshing the customer tab requires selecting the same document again and choosing **Retry transfer**. If both devices have lost their file references, reselect the source document. Closing a browser tab does not guarantee immediate deletion of OS/browser copies.
+**Approve and print** submits directly to the selected Windows queue. Enable **Automatic printing** to submit received requests without approval. Both actions use the same direct connection and suppress the browser preview, date, page title, URL and headers or footers. The Windows app accepts only requests from scaprin.com on the laptop’s loopback interface with its connection key. Rendered pages travel only within the shop computer and are released by the app after submission. The Windows spooler manages its own copy.
+
+The dashboard confirms that Windows accepted the job. Select **Mark printed & ready** after checking the printed pages. Automatic printing pauses while the printer app is disconnected. If a submission loses its connection after approval, check the Windows queue before using **Print again**.
+
+The packaged app targets Windows x64. Its Electron runtime is bundled, so the shop laptop does not need a separate Electron or Node installation. To rebuild the archive, download the official [Electron 45.8.2 Windows x64 ZIP](https://github.com/electron/electron/releases/tag/v45.8.2) and run:
+
+```sh
+python scripts/package-windows-printer.py path/to/electron-v45.8.2-win32-x64.zip
+```
+
+The packaging script checks the runtime’s pinned SHA-256 and writes the archive under `public/downloads/`. Build the production frontend image after that file is present.
+
+### File retention and recovery
+
+Keep the customer tab open until receipt. A shop refresh clears its in-memory document and requests a transfer again from the open customer tab. If the customer also refreshed, select the same file and use **Retry transfer**. The app releases its document references after rejection, cancellation, expiry, completion or closing the counter. The receiving device’s user can save or capture files through browser or OS tools. Delete any saved copies after printing.
+
+A draft expires after 15 minutes. Submitted jobs expire after one hour, and closed metadata is kept for up to another hour. Closing a counter expires active jobs and keeps the account and its QR. QR codes from the former temporary-shop flow must be replaced with registered codes.
 
 ## Run locally
 
-Install Node.js 24 or later. Server-side Poppler and LibreOffice are no longer required.
+With Docker Compose, copy `.env.example` to `.env`, generate separate random values for `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD`, and run:
 
-```bash
-cp .env.example .env
-npm ci
-npm run dev
+```sh
+docker compose up --build -d
 ```
 
-Open **http://localhost:3001**. Test shop and customer in separate browser contexts/profiles. `localhost` on a phone points to the phone itself: use the deployed HTTPS site for actual devices.
+Open `http://localhost:3001`. The backend runs migrations before serving requests. PostgreSQL uses the `postgres_data` Docker volume. Only the frontend publishes a port. To run without Docker, start PostgreSQL, install the pinned Python dependencies in a virtual environment and run the following from the repository root:
 
-For a production build:
-
-```bash
-npm run build
-npm start
+```sh
+python -m pip install -r backend/requirements.txt
+export DJANGO_DEBUG=true
+export APP_ORIGIN=http://localhost:3001,http://127.0.0.1:3200
+export POSTGRES_DB=scaprin POSTGRES_USER=scaprin POSTGRES_HOST=127.0.0.1
+python backend/manage.py migrate
+python -m uvicorn scaprin.asgi:application --app-dir backend --host 127.0.0.1 --port 8000
 ```
 
-The build copies PDF.js worker, font, CMap and WASM assets from the pinned dependency into `public/`, so document rendering does not depend on third-party CDNs. Run the custom `server.mjs`. `GET /api/health` returns `{"status":"ok","service":"scaprin"}`.
+Set `POSTGRES_PASSWORD` if your local server requires one. In another terminal with Node.js 24 or later, run `npm ci` then `npm run dev`. The frontend proxies HTTP and WebSockets to Django at `http://127.0.0.1:8000`. Use separate browser profiles to test the customer and operator. Mobile devices need a trusted HTTPS origin.
 
-## Docker, HTTPS and TURN
+## Deploy
 
-```bash
-cp .env.example .env
+Set `APP_ORIGIN` to the public HTTPS URL, `BIND_ADDRESS=127.0.0.1` and `TRUST_PROXY=true` for an existing trusted Nginx proxy. Use the Nginx configuration in [deploy/nginx-scaprin-https.conf](deploy/nginx-scaprin-https.conf) and forward to port 3001 with WebSocket upgrades enabled. For the existing deployment with coturn, keep the current TURN settings and run from the active release directory:
+
+```sh
+docker compose -p droply -f compose.yaml -f compose.production.yaml --profile turn up -d --build db backend app
 ```
 
-Set `DOMAIN`, point its DNS A record at the VPS and allow TCP 80/443 (UDP 443 optional). Set `TRUST_PROXY=true` only behind a trusted proxy, and keep the application port on loopback. Caddy terminates HTTPS:
+For a new VPS with ports 80 and 443 available, set `DOMAIN`, point DNS to the VPS and start the Caddy service through `compose.production.yaml`. Use the existing `deploy/` scripts when maintaining Nginx and Certbot. Health checks at `/api/health` verify Django’s database connection. Back up the PostgreSQL database and keep the Django key in the protected environment file.
 
-```bash
-docker compose -f compose.yaml -f compose.production.yaml up --build -d
-docker compose -f compose.yaml -f compose.production.yaml logs -f
-```
+For Google sign-in, configure a Google Cloud **web application** OAuth client with the exact redirect URI `https://scaprin.com/api/account/google/callback` and set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the deployment environment. Recreate the backend after changing them. A user with an existing password account can log in with the password and use **Link a Google account** in counter settings. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect)
 
-For networks requiring a relay, set `TURN_HOST` and a strong random `TURN_SECRET` (for example, generate with `openssl rand -hex 32`), point the TURN hostname at the VPS, and allow TCP/UDP 3478 plus UDP 49160–49200. Then enable the TURN profile:
-
-```bash
-docker compose -f compose.yaml -f compose.production.yaml --profile turn up --build -d
-```
-
-`deploy/start-turn.sh` uses time-limited credentials. If the TURN VPS is behind cloud NAT, set `TURN_EXTERNAL_IP=PUBLIC_IP/PRIVATE_IP`. `FORCE_TURN=true` can verify relay operation. TURN is a network relay, not document storage.
-
-### Scaprin on the existing Nginx server
-
-In the authoritative DNS zone, point `scaprin.com` and `www.scaprin.com` to `77.68.99.7` using A records. The VPS serves these names over IPv4.
-
-In the server's existing checkout, set `DOMAIN=scaprin.com`, `APP_ORIGIN=https://scaprin.com,http://77.68.99.7`, `BIND_ADDRESS=127.0.0.1` and `TRUST_PROXY=true` in `.env`. Run `docker compose up --build -d` to rebuild the app behind Nginx. When TURN is enabled on this server, set `TURN_HOST` and `TURN_SECRET` as above and start only the relay service:
-
-```bash
-docker compose -f compose.yaml -f compose.production.yaml --profile turn up -d --no-deps turn
-```
-
-Install these configs after the app is healthy. The timer uses the server's existing Certbot account to issue the certificate when the records resolve, enables the HTTPS site, then disables itself. The existing Certbot renewal timer handles subsequent renewals.
-
-```bash
-sudo install -d -m 755 /var/www/scaprin-acme
-sudo install -m 644 deploy/nginx-scaprin-http.conf /etc/nginx/sites-available/scaprin-http
-sudo install -m 644 deploy/nginx-scaprin-https.conf /etc/nginx/sites-available/scaprin-https
-sudo ln -s /etc/nginx/sites-available/scaprin-http /etc/nginx/sites-enabled/scaprin-http
-sudo nginx -t && sudo systemctl reload nginx
-sudo install -m 755 deploy/enable-scaprin-https.sh /usr/local/sbin/enable-scaprin-https
-sudo install -m 644 deploy/scaprin-https.service deploy/scaprin-https.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now scaprin-https.timer
-```
-
-### Existing Nginx IP route
-
-`deploy/nginx-ip.conf` routes `http://77.68.99.7` to the local app without changing existing named sites. It supports WebSockets and limits HTTP bodies to **64 KB**, since document sizes no longer affect HTTP requests. The application still enforces the separate 20 MB per-file peer-transfer limit. This IP HTTP route can check website/API availability; **use a trusted HTTPS site for transfers**.
-
-From the VPS project directory, after updating the source and rebuilding the app:
-
-```bash
-sudo install -m 644 deploy/nginx-ip.conf /etc/nginx/sites-available/droply-ip
-# Only if this symlink does not already exist:
-sudo ln -s /etc/nginx/sites-available/droply-ip /etc/nginx/sites-enabled/droply-ip
-sudo nginx -t && sudo systemctl reload nginx
-```
-
-A trusted HTTPS Nginx site must also proxy HTTP/WebSockets to `127.0.0.1:3001`. Set `APP_ORIGIN` to the exact public HTTPS origin, `BIND_ADDRESS=127.0.0.1` and `TRUST_PROXY=true`. Do not expose an untrusted proxy or the backend port publicly. Keep existing unrelated domain server blocks enabled.
+When direct WebRTC connectivity fails, the browser can use the configured TURN relay. Set `TURN_HOST`, `TURN_SECRET` and, for NAT, `TURN_EXTERNAL_IP`. The relay accepts TCP/UDP 3478 and its configured relay-port range. The ASGI signaling process runs as one worker so both peers’ Socket.IO connections share signaling state.
 
 ## Verify
 
-```bash
+```sh
+python backend/manage.py test scaprin
 npm run typecheck
 npm test
 npm run build
 npm run test:e2e
 ```
 
-Browser tests use `/opt/google/chrome/chrome` by default; override `CHROME_PATH` as needed. They require local sockets and Chrome permissions. Backend tests cover metadata-only storage, rejection of multipart uploads, file/page limits, lifecycle, permission metadata and authenticated peer signaling. Browser tests exercise real local WebRTC transfers, local PDF/Word/image previews, printing, file size errors, HTTP error handling, download-button consent, refresh recovery and mobile layout.
-
-Physical printing, actual iPhone cameras, public HTTPS, cross-network TURN and Docker execution require deployment checks. Legacy generic transfer/signaling modules and their tests remain for compatibility; the print server exposes only the metadata print API and authenticated print signaling.
-
-## Architecture
-
-- `app/page.tsx`: customer flow and operator dashboard.
-- `lib/use-print-transfer.ts`: per-request authenticated WebRTC connections and in-memory receipt.
-- `lib/local-document.ts`: browser PDF/Word/image preparation, local previews and print-window page delivery.
-- `lib/transfer.ts`: ordered chunk transfer, backpressure and integrity verification.
-- `server/print-queue.mjs`: metadata, authentication, settings and lifecycle, with no document filesystem operations.
-- `server/print-signaling.mjs`: bounded offer/answer/ICE relaying to matching authorized devices.
-- `lib/print-limits.mjs`: shared 20 MB selection/metadata limit.
-- `app/print/[id]/page.tsx`: local-page printing and closure tracking.
+Run the Django test suite against a PostgreSQL role allowed to create test databases. Keep Django listening at port 8000 for Playwright and add `http://127.0.0.1:3200` to its `APP_ORIGIN` during testing. Browser tests default to `/opt/google/chrome/chrome`. Set `CHROME_PATH` to use another Chromium executable. The browser tests exercise actual WebRTC transfers and capture submissions to a simulated Windows printer bridge. Use a physical printer to verify spooling, media and duplex.

@@ -1,23 +1,46 @@
-import { localPage } from './local-document';
-export type Shop = { code: string; name: string; bw: number; colour: number; expires: number; token?: string };
+export type Account = { email: string | null; csrf: string; google: boolean };
+export type Shop = { code: string; name: string; bw: number; colour: number; open: boolean; kind: 'shop' | 'office'; paper: string; defaultColour: PrintSettings['colour']; sides: PrintSettings['sides'] };
+export type Profile = Shop & { operator: string; phone: string; autoPrint: boolean };
+export type ProfileState = { counter: Profile | null; offices: Shop[] };
 export type PrintSettings = { colour: 'bw' | 'colour'; sides: 'single' | 'double'; range: string; copies: number };
-export type Job = { id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; expires: number; token?: string };
+export type Job = { id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; paper: string; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; token?: string };
 export const labels: Record<Job['status'], string> = { draft: 'Choose print settings', pending: 'Needs approval', printing: 'Printing', ready: 'Ready to collect', rejected: 'Rejected', cancelled: 'Cancelled', expired: 'Expired' };
 export const money = (value: number) => `৳${value.toLocaleString('en-BD', { maximumFractionDigits: 2 })}`;
-export async function api<T>(url: string, secret?: string, data?: object | FormData, method?: string): Promise<T> {
-  const form = data instanceof FormData;
+
+let csrfToken = '';
+let sessionRequest: Promise<Account> | undefined;
+
+export async function account(action = 'session', data?: object) {
+  if (action === 'session') {
+    if (!sessionRequest) {
+      sessionRequest = request<Account>('/api/account/session').then(result => {
+        csrfToken = result.csrf;
+        return result;
+      }).finally(() => { sessionRequest = undefined; });
+    }
+    return sessionRequest;
+  }
+  const result = await request<Account>(`/api/account/${action}`, undefined, data ?? {});
+  csrfToken = result.csrf;
+  return result;
+}
+
+async function request<T>(url: string, secret?: string, data?: object, method = data ? 'POST' : 'GET'): Promise<T> {
+  const mutation = method !== 'GET';
+  if (mutation && !csrfToken) await account();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
-    const response = await fetch(`/api/print/${url}`, {
-      method: method || (data ? 'POST' : 'GET'),
+    const response = await fetch(url, {
+      method,
       cache: 'no-store',
       signal: controller.signal,
       headers: {
         ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
-        ...(data && !form ? { 'Content-Type': 'application/json' } : {}),
+        ...(mutation ? { 'X-CSRFToken': csrfToken } : {}),
+        ...(data ? { 'Content-Type': 'application/json' } : {}),
       },
-      body: data ? (form ? data : JSON.stringify(data)) : undefined,
+      body: data ? JSON.stringify(data) : undefined,
     });
     let result;
     try { result = await response.json(); } catch {
@@ -32,12 +55,11 @@ export async function api<T>(url: string, secret?: string, data?: object | FormD
     clearTimeout(timer);
   }
 }
-export async function pageImage(id: string, page: number, secret: string, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  const pageData = await localPage(id, page, secret);
-  signal?.throwIfAborted();
-  return pageData;
+
+export function api<T>(url: string, secret?: string, data?: object) {
+  return request<T>(`/api/print/${url}`, secret, data);
 }
+
 export function pageNumbers(range: string, count: number) {
   if (range === 'all') return Array.from({ length: count }, (_, i) => i + 1);
   const result = new Set<number>();

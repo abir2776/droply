@@ -5,7 +5,8 @@ RUN npm ci --no-audit --no-fund
 
 FROM dependencies AS builder
 COPY . .
-ENV NEXT_TELEMETRY_DISABLED=1
+ARG DJANGO_ORIGIN=http://backend:8000
+ENV NEXT_TELEMETRY_DISABLED=1 DJANGO_ORIGIN=${DJANGO_ORIGIN}
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-alpine AS runner
@@ -16,8 +17,6 @@ COPY --from=builder --chown=scaprin:scaprin /app/.next ./.next
 COPY --from=builder --chown=scaprin:scaprin /app/node_modules ./node_modules
 COPY --from=builder --chown=scaprin:scaprin /app/public ./public
 COPY --from=builder --chown=scaprin:scaprin /app/package.json /app/package-lock.json /app/next.config.mjs /app/server.mjs ./
-COPY --from=builder --chown=scaprin:scaprin /app/server ./server
-COPY --from=builder --chown=scaprin:scaprin /app/lib/brand.mjs /app/lib/protocol.mjs /app/lib/print-limits.mjs ./lib/
 USER scaprin
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 CMD node -e "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

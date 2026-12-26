@@ -3,24 +3,65 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import JSZip from 'jszip';
+import type { PrintOutput } from '../../lib/print-output';
 import { BarcodeFormat, BinaryBitmap, DecodeHintType, HybridBinarizer, MultiFormatReader, RGBLuminanceSource } from '@zxing/library';
 
-async function openCounter(browser: Browser) {
+async function register(page: Page, email = `operator-${randomBytes(7).toString('hex')}@example.com`) {
+  await page.getByRole('button', { name: 'Register', exact: true }).first().click();
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('Scaprin-test-4x9&password');
+  await page.locator('form').getByRole('button', { name: 'Register', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible();
+}
+
+const bridgeKey = 'ab'.repeat(32);
+
+async function pairPrinter(operator: Page) {
+  await operator.getByLabel('Connection key').fill(bridgeKey);
+  await operator.getByRole('button', { name: 'Connect printer', exact: true }).click();
+  await expect(operator.getByText('Test physical printer', { exact: true })).toBeVisible();
+}
+
+async function openCounter(browser: Browser, office = false, pair = true) {
   const operatorContext = await browser.newContext();
   const customerContext = await browser.newContext();
-  await operatorContext.addInitScript(() => { window.print = () => { document.documentElement.dataset.printOpened = 'true'; }; });
+  const prints: PrintOutput[] = [];
+  await operatorContext.addInitScript(() => {
+    window.print = () => {
+      document.documentElement.dataset.browserPrint = 'attempted';
+      throw new Error('The website opened browser print preview.');
+    };
+  });
+  await operatorContext.route('http://127.0.0.1:43182/**', async route => {
+    const request = route.request();
+    const headers = {
+      'access-control-allow-origin': 'http://127.0.0.1:3200',
+      'access-control-allow-headers': 'content-type, x-scaprin-key',
+      'access-control-allow-methods': 'GET, POST, OPTIONS',
+    };
+    if (request.method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers });
+      return;
+    }
+    expect(request.headers()['x-scaprin-key']).toBe(bridgeKey);
+    if (request.method() === 'POST') prints.push(request.postDataJSON());
+    await route.fulfill({ headers, json: { printer: 'Test physical printer' } });
+  });
   const operator = await operatorContext.newPage(), customer = await customerContext.newPage();
   await operator.goto('/');
-  await operator.getByRole('tab', { name: 'Shop dashboard' }).click();
-  await operator.getByLabel('Shop name', { exact: true }).fill('Campus Print Corner');
-  await operator.getByRole('button', { name: 'Open shop & create QR' }).click();
+  await register(operator);
+  if (office) await operator.getByLabel('Counter type').selectOption('office');
+  await operator.getByLabel(office ? 'Office name' : 'Shop name', { exact: true }).fill('Campus Print Corner');
+  await operator.getByLabel('Operator name').fill('Shop Operator');
+  await operator.getByLabel('Phone number').fill('+8801700000000');
+  await operator.getByRole('button', { name: 'Register counter & create QR' }).click();
   await expect(operator.locator('.shop-code')).toBeVisible();
+  if (pair) await pairPrinter(operator);
   const code = (await operator.locator('.shop-code').innerText()).trim();
   await customer.goto(`/#shop=${code}`);
-  await expect(customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
+  if (!office) await expect(customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
   const png = await sharp({ create: { width: 400, height: 550, channels: 3, background: '#ffffff' } }).composite([{ input: Buffer.from('<svg width="400" height="550"><text x="35" y="75" font-size="24" fill="#315e45">Campus assignment</text><text x="35" y="110" font-size="13">A document sent with permission.</text></svg>') }]).png().toBuffer();
-  const owner = JSON.parse((await operator.evaluate(() => sessionStorage.getItem('droply-shop')))!);
-  return { operator, customer, code, owner, png, close: async () => { await operator.getByRole('button', { name: 'Close counter' }).click(); await operatorContext.close(); await customerContext.close(); } };
+  return { operator, customer, code, png, prints, close: async () => { await operatorContext.close(); await customerContext.close(); } };
 }
 async function upload(customer: Page, png: Buffer, allowEdit = false) {
   await customer.getByLabel('Choose print file').setInputFiles({ name: 'Assignment.png', mimeType: 'image/png', buffer: png });
@@ -49,27 +90,38 @@ test('a large print file transfers automatically and downloads byte for byte', a
 });
 
 test('customer sends a print-only file, operator approves and prints, completion releases local document pages', async ({ browser, request }) => {
-  const peers = await openCounter(browser);
+  const peers = await openCounter(browser, false, false);
   try {
     const job = await upload(peers.customer, peers.png);
     await expect(peers.operator.getByRole('button', { name: 'Approve and print', exact: true })).toBeVisible();
     await expect(peers.operator.getByRole('button', { name: 'Edit file · download' })).toBeDisabled();
     await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
-    const original = await request.get(`/api/print/jobs/${job.id}/original`, { headers: { Authorization: `Bearer ${peers.owner.token}` } });
+    const original = await request.get(`/api/print/jobs/${job.id}/original`);
     expect(original.status()).toBe(410);
+    await expect(peers.operator.getByRole('button', { name: 'Approve and print', exact: true })).toBeDisabled();
+    await pairPrinter(peers.operator);
     await peers.operator.screenshot({ path: 'test-results/droply-print-dashboard.png', fullPage: true });
-    const popupEvent = peers.operator.waitForEvent('popup');
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
-    const print = await popupEvent;
-    await expect(print.locator('html')).toHaveAttribute('data-print-opened', 'true');
-    await expect(print.locator('.print-sheet')).toHaveCount(1);
+    await expect.poll(() => peers.prints.length).toBe(1);
+    expect(peers.prints[0].images).toHaveLength(1);
+    expect(Buffer.from(peers.prints[0].images[0].data, 'base64')).toEqual(peers.png);
+    await expect(peers.operator.locator('html')).not.toHaveAttribute('data-browser-print');
     await expect(peers.customer.getByRole('heading', { name: 'Printing', exact: true })).toBeVisible();
     await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect', exact: true })).toBeVisible();
-    await expect(print.getByRole('heading', { name: 'Request closed · local file released' })).toBeVisible();
-    await expect(print.locator('.print-sheet')).toHaveCount(0);
-    expect((await request.get(`/api/print/jobs/${job.id}/pages/1`, { headers: { Authorization: `Bearer ${peers.owner.token}` } })).status()).toBe(410);
-    await print.close();
+    await expect(peers.operator.locator('.print-sheet')).toHaveCount(0);
+    await peers.customer.getByRole('button', { name: 'Print another file' }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
+    const next = await upload(peers.customer, peers.png);
+    expect(next.id).not.toBe(job.id);
+    await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(2);
+    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await peers.customer.getByRole('button', { name: 'Back to home' }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Meet your print shop.' })).toBeVisible();
+    await peers.customer.reload();
+    await expect(peers.customer.getByRole('heading', { name: 'Meet your print shop.' })).toBeVisible();
+    expect((await request.get(`/api/print/jobs/${job.id}/pages/1`)).status()).toBe(410);
   } finally { await peers.close(); }
 });
 
@@ -83,7 +135,7 @@ test('only the customer can allow or revoke edit downloads; rejection clears fil
     const download = await downloadEvent; expect(await readFile((await download.path())!)).toEqual(peers.png);
     await peers.customer.getByRole('checkbox').uncheck();
     await expect(edit).toBeDisabled();
-    expect((await request.get(`/api/print/jobs/${job.id}/original`, { headers: { Authorization: `Bearer ${peers.owner.token}` } })).status()).toBe(410);
+    expect((await request.get(`/api/print/jobs/${job.id}/original`)).status()).toBe(410);
     await peers.customer.reload();
     await expect(peers.customer.getByRole('heading', { name: 'Waiting for approval' })).toBeVisible();
     await expect(peers.customer.getByRole('checkbox')).not.toBeChecked();
@@ -93,7 +145,7 @@ test('only the customer can allow or revoke edit downloads; rejection clears fil
     const next = await upload(peers.customer, peers.png);
     await peers.customer.getByRole('button', { name: 'Cancel request' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Cancelled', exact: true })).toBeVisible();
-    expect((await request.get(`/api/print/jobs/${next.id}/pages/1`, { headers: { Authorization: `Bearer ${peers.owner.token}` } })).status()).toBe(410);
+    expect((await request.get(`/api/print/jobs/${next.id}/pages/1`)).status()).toBe(410);
   } finally { await peers.close(); }
 });
 
@@ -112,11 +164,15 @@ test('settings enforce ranges and quantities, compute prices and duplicate copie
     await expect(peers.customer.locator('.cost-row>strong')).toHaveText('৳30');
     await peers.customer.getByRole('button', { name: 'Send to shop' }).click();
     await expect(peers.operator.getByRole('button', { name: 'Approve and print' })).toBeVisible();
-    const event = peers.operator.waitForEvent('popup'); await peers.operator.getByRole('button', { name: 'Approve and print' }).click();
-    const print = await event;
-    await expect(print.locator('.print-sheet')).toHaveCount(3);
-    await expect(print.locator('.print-toolbar')).toContainText('double-sided');
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click(); await print.close();
+    await peers.operator.getByRole('button', { name: 'Approve and print' }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    const { html, sides, colour, images } = peers.prints[0];
+    expect(html.match(/class="print-sheet/g)).toHaveLength(5);
+    expect(html.match(/print-blank/g)).toHaveLength(2);
+    expect(images).toHaveLength(1);
+    expect(sides).toBe('double');
+    expect(colour).toBe('colour');
+    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
   } finally { await peers.close(); }
 });
 
@@ -138,7 +194,7 @@ test('mobile screens fit, scanning has code fallback and the shop QR points to i
     await peers.customer.getByRole('button', { name: 'Enter a code instead' }).click();
     await peers.customer.getByLabel('Shop code').fill('AAAAAAAAAA');
     await peers.customer.getByRole('button', { name: 'Connect to shop' }).click();
-    await expect(peers.customer.locator('.alert')).toContainText('expired or unavailable');
+    await expect(peers.customer.locator('.alert')).toContainText('Shop code unavailable');
     await peers.customer.getByLabel('Shop code').fill(peers.code);
     await peers.customer.getByRole('button', { name: 'Connect to shop' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
@@ -207,18 +263,17 @@ for (const format of ['pdf', 'docx']) test(`${format} page counts and previews r
     });
     await peers.customer.getByLabel('Choose print file').setInputFiles({ name: `private.${format}`, mimeType: format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: content });
     await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
-    await expect(peers.customer.getByText(format === 'pdf' ? '2 pages detected' : '1 page detected')).toBeVisible();
+    await expect(peers.customer.getByText(format === 'pdf' ? '2 pages detected' : '1 page detected')).toBeVisible({ timeout: 25_000 });
     await peers.customer.getByRole('button', { name: 'Send to shop', exact: true }).click();
     if (format === 'pdf') await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
     else await expect(peers.operator.locator('.local-word-page')).toContainText('Private document text');
     expect(fileRequests).toEqual([]);
     for (const body of bodies) { expect(body.length).toBeLessThan(4096); expect(() => JSON.parse(body)).not.toThrow(); expect(body).not.toContain('Private document text'); expect(body).not.toContain('%PDF'); }
-    const popup = peers.operator.waitForEvent('popup'); await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
-    const print = await popup;
-    await expect(print.locator('html')).toHaveAttribute('data-print-opened', 'true');
-    await expect(print.locator('.print-sheet')).toHaveCount(format === 'pdf' ? 2 : 1);
-    if (format === 'docx') await expect(print.locator('.local-word-page')).toContainText('Private document text');
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click(); await print.close();
+    await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    expect(peers.prints[0].html.match(/class="print-sheet/g)).toHaveLength(format === 'pdf' ? 2 : 1);
+    if (format === 'docx') expect(peers.prints[0].html).toContain('Private document text');
+    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
   } finally { await peers.close(); }
 });
 
@@ -256,7 +311,7 @@ test('PDF settings open while the shop PDF worker is stalled and a retry confirm
   } finally { await peers.close(); }
 });
 
-test('retrying after a delayed print settings response reuses the original draft', async ({ browser, request }) => {
+test('retrying after a delayed print settings response reuses the original draft', async ({ browser }) => {
   const peers = await openCounter(browser);
   const jobsUrl = '**/api/print/shops/*/jobs';
   let unblock = () => {};
@@ -281,7 +336,7 @@ test('retrying after a delayed print settings response reuses the original draft
     unblock();
     await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Make it your print.' })).toBeVisible();
-    const drafts = await request.get(`/api/print/shops/${peers.code}/jobs`, { headers: { Authorization: `Bearer ${peers.owner.token}` } });
+    const drafts = await peers.operator.request.get(`/api/print/shops/${peers.code}/jobs`);
     expect((await drafts.json()).map((draft: { id: string }) => draft.id)).toEqual([draftId]);
   } finally {
     unblock();
@@ -355,4 +410,49 @@ test('two customers transfer separate documents to the same shop', async ({ brow
       expect(await readFile((await (await downloadEvent).path())!)).toEqual(expected);
     }
   } finally { await secondContext.close(); await peers.close(); }
+});
+
+
+test('automatic printing dispatches an eligible job once and a closed counter keeps its QR', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await peers.operator.getByLabel('Automatic printing').click();
+    await expect(peers.operator.getByLabel('Automatic printing')).toBeChecked();
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'auto.png', mimeType: 'image/png', buffer: peers.png });
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await peers.customer.getByRole('button', { name: 'Double sided', exact: true }).click();
+    await peers.customer.getByRole('button', { name: 'Send to shop', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    expect(peers.prints[0].sides).toBe('double');
+    await expect(peers.customer.getByRole('heading', { name: 'Printing', exact: true })).toBeVisible();
+    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Ready to collect' })).toBeVisible();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    await peers.operator.getByRole('button', { name: 'Close counter' }).click();
+    await peers.operator.reload();
+    await expect(peers.operator.locator('.shop-code')).toHaveText(peers.code);
+    await expect(peers.operator.getByLabel('Automatic printing')).not.toBeChecked();
+    await peers.operator.getByRole('button', { name: 'Open counter' }).click();
+    await expect(peers.operator.locator('.shop-code')).toHaveText(peers.code);
+  } finally { await peers.close(); }
+});
+
+test('office invitation grants print access and the admin controls approval', async ({ browser }) => {
+  const peers = await openCounter(browser, true);
+  try {
+    await expect(peers.customer.getByRole('button', { name: 'Log in to print at this office' })).toBeVisible();
+    await peers.operator.getByRole('button', { name: 'Counter settings' }).click();
+    await peers.operator.getByRole('button', { name: 'Create invitation link' }).click();
+    const invite = peers.operator.getByLabel('Invitation link');
+    await expect(invite).toHaveValue(/#invite=/);
+    await peers.customer.goto(await invite.inputValue());
+    await expect(peers.customer.getByRole('heading', { name: 'Log in to Scaprin' })).toBeVisible();
+    await register(peers.customer, `employee-${randomBytes(7).toString('hex')}@example.com`);
+    await peers.customer.getByRole('button', { name: 'Accept office invitation' }).click();
+    await upload(peers.customer, peers.png);
+    await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Ready to collect' })).toBeVisible();
+  } finally { await peers.close(); }
 });

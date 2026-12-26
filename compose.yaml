@@ -1,18 +1,21 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        DJANGO_ORIGIN: http://backend:8000
+    depends_on:
+      backend:
+        condition: service_healthy
     restart: unless-stopped
     init: true
     ports:
-      - "${BIND_ADDRESS:-127.0.0.1}:3001:3001"
+      - "${BIND_ADDRESS:-127.0.0.1}:${PUBLISHED_PORT:-3001}:3001"
     environment:
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3001}
       HOSTNAME: 0.0.0.0
       PORT: "3001"
-      TRUST_PROXY: ${TRUST_PROXY:-false}
-      TURN_HOST: ${TURN_HOST:-}
-      TURN_SECRET: ${TURN_SECRET:-}
-      FORCE_TURN: ${FORCE_TURN:-false}
+      DJANGO_ORIGIN: http://backend:8000
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -26,3 +29,48 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3001}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY}
+      POSTGRES_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB:-scaprin}
+      POSTGRES_USER: ${POSTGRES_USER:-scaprin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      TURN_HOST: ${TURN_HOST:-}
+      TURN_SECRET: ${TURN_SECRET:-}
+      FORCE_TURN: ${FORCE_TURN:-false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-scaprin}
+      POSTGRES_USER: ${POSTGRES_USER:-scaprin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  postgres_data:

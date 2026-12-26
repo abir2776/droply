@@ -11,3 +11,10 @@ test-results/
 # Generated from the pinned pdfjs-dist dependency before build/dev.
 public/pdf.worker.min.mjs
 public/pdfjs/
+
+__pycache__/
+.venv/
+
+# Built from the pinned official runtime before deployment.
+/public/downloads/*.zip
+/public/downloads/*.partial

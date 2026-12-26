@@ -1,0 +1,112 @@
+const { createServer } = require('node:http');
+const { timingSafeEqual } = require('node:crypto');
+
+const port = 43182;
+const origin = 'https://scaprin.com';
+const maxBytes = 160 * 1024 * 1024;
+const paperSizes = ['A3', 'A4', 'Letter', 'Legal'];
+
+function matchesKey(supplied, expected) {
+  return typeof supplied === 'string' && /^[a-f0-9]{64}$/.test(supplied) &&
+    timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(expected, 'hex'));
+}
+
+function validateJob(job) {
+  return job && typeof job.id === 'string' && /^[a-f0-9]{32}(?:-[a-f0-9]{16})?$/.test(job.id) &&
+    paperSizes.includes(job.paper) && ['single', 'double'].includes(job.sides) &&
+    ['bw', 'colour'].includes(job.colour) && typeof job.html === 'string' &&
+    job.html.startsWith('<!doctype html>') && job.html.length > 15 &&
+    Array.isArray(job.images) && job.images.length <= 100 &&
+    job.images.every(image => image && ['image/png', 'image/jpeg', 'image/webp'].includes(image.mime) &&
+      typeof image.data === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data));
+}
+
+async function readJob(request) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > maxBytes) {
+      const error = new Error('These rendered pages are too large. Print a smaller page range.');
+      error.status = 413;
+      throw error;
+    }
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function createBridge({ getKey, getPrinter, print }) {
+  const accepted = new Map();
+  let processing = false;
+  return createServer(async (request, response) => {
+    const send = (status, data) => {
+      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(data));
+    };
+    if (request.headers.host !== `127.0.0.1:${port}` || request.headers.origin !== origin ||
+      !['/status', '/print'].includes(request.url)) {
+      request.resume();
+      return send(403, { error: 'This connection is only available to Scaprin.' });
+    }
+    response.setHeader('Access-Control-Allow-Origin', origin);
+    response.setHeader('Vary', 'Origin');
+    if (request.method === 'OPTIONS') {
+      response.writeHead(204, {
+        'Access-Control-Allow-Methods': 'GET, POST',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Scaprin-Key',
+        'Access-Control-Allow-Private-Network': 'true',
+      });
+      response.end();
+      return;
+    }
+    const key = request.headers['x-scaprin-key'];
+    if (!matchesKey(key, getKey())) {
+      request.resume();
+      return send(401, { error: 'The connection key changed. Copy it from Scaprin Print and connect again.' });
+    }
+    if (request.method === 'GET' && request.url === '/status') {
+      const printer = await getPrinter().catch(() => null);
+      return send(200, { printer });
+    }
+    if (request.method !== 'POST' || request.url !== '/print' || request.headers['content-type'] !== 'application/json') {
+      request.resume();
+      return send(405, { error: 'This print request is unavailable.' });
+    }
+    if (Number(request.headers['content-length']) > maxBytes) {
+      request.resume();
+      return send(413, { error: 'These rendered pages are too large. Print a smaller page range.' });
+    }
+    if (processing) {
+      request.resume();
+      return send(409, { error: 'Scaprin Print is already sending a job. Check the Windows print queue before retrying.' });
+    }
+    processing = true;
+    try {
+      const job = await readJob(request);
+      if (!validateJob(job)) return send(400, { error: 'Invalid print request.' });
+      if (!matchesKey(key, getKey())) return send(401, { error: 'Connect again using the current connection key.' });
+      for (const [id, saved] of accepted) {
+        if (saved.until <= Date.now()) accepted.delete(id);
+      }
+      if (accepted.has(job.id)) return send(200, { printer: accepted.get(job.id).printer });
+      const printer = await getPrinter();
+      if (!printer) return send(409, { error: 'Choose an available physical printer in Scaprin Print.' });
+      await print(job, printer);
+      if (accepted.size >= 500) accepted.delete(accepted.keys().next().value);
+      accepted.set(job.id, { printer, until: Date.now() + 3_600_000 });
+      send(200, { printer });
+    } catch (error) {
+      if (!response.destroyed) send(error.status || 502, { error: error.message || 'Windows could not queue this document.' });
+    } finally {
+      processing = false;
+      request.resume();
+    }
+  });
+}
+
+module.exports = { createBridge, origin, port };

@@ -1,5 +1,5 @@
 services:
-  app:
+  backend:
     environment:
       APP_ORIGIN: https://${DOMAIN:?Set DOMAIN in .env}
       TRUST_PROXY: "true"

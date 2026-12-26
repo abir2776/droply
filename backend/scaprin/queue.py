@@ -1,0 +1,374 @@
+import re
+import secrets
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+from uuid import UUID
+
+from django.contrib.auth import get_user_model
+from django.db import transaction
+from django.http import JsonResponse
+from django.utils import timezone
+from django.utils.crypto import salted_hmac
+
+from .http import ApiError, api, bearer, limit, payload, require_account
+from .models import Counter, Invitation, Job, OfficeMember
+
+ACTIVE = ("draft", "pending", "printing")
+PAPER = ("A4", "Letter", "Legal", "A3")
+COLOURS = ("bw", "colour")
+SIDES = ("single", "double")
+HOUR = timedelta(hours=1)
+JOB_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,160}\.(pdf|docx|png|jpe?g|webp)$", re.IGNORECASE)
+JOB_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def counter_info(counter, owner=False):
+    result = {
+        "code": counter.code, "name": counter.name, "kind": counter.kind, "open": counter.is_open,
+        "paper": counter.paper, "sides": counter.sides, "defaultColour": counter.default_colour,
+        "bw": float(counter.bw), "colour": float(counter.colour),
+    }
+    if owner:
+        result.update(operator=counter.operator, phone=counter.phone, autoPrint=counter.auto_print)
+    return result
+
+
+def info(job):
+    return {
+        "id": job.id, "code": f"A-{job.number}", "shopCode": job.counter.code, "name": job.name,
+        "size": job.size, "pages": job.pages, "received": job.received, "fileError": job.file_error,
+        "status": job.status, "allowEdit": job.allow_edit, "total": float(job.total),
+        "settings": job.settings, "paper": job.paper, "created": int(job.created.timestamp() * 1000),
+    }
+
+
+def token(job):
+    return salted_hmac("scaprin.print-job", job.id, algorithm="sha256").hexdigest()
+
+
+def get_counter(code, lock=False):
+    query = Counter.objects.select_for_update() if lock else Counter.objects
+    counter = query.filter(code=code).first()
+    if counter is None:
+        raise ApiError(404, "Shop code unavailable. Ask the operator for their current QR code.")
+    return counter
+
+
+def may_submit(user, counter):
+    if counter.kind == "office":
+        require_member(user, counter)
+
+
+def require_member(user, counter):
+    if not user.is_authenticated:
+        raise ApiError(401, "Log in to print at this office.")
+    if counter.owner_id != user.pk and not OfficeMember.objects.filter(counter=counter, user=user).exists():
+        raise ApiError(403, "Ask the office admin for an invitation to print here.")
+
+
+def get_owned(user):
+    counter = Counter.objects.filter(owner=user).first()
+    if counter is None:
+        raise ApiError(404, "Create your shop or office profile first.")
+    return counter
+
+
+def job_role(job, user, secret):
+    if re.fullmatch(r"[0-9a-f]{64}", secret) and secrets.compare_digest(secret, token(job)):
+        if job.submitter_id is not None:
+            if job.submitter_id != user.pk:
+                raise ApiError(403, "Log in with the account that sent this file.")
+            require_member(user, job.counter)
+        return "customer"
+    if user.is_authenticated and user.pk == job.counter.owner_id:
+        return "shop"
+    raise ApiError(403, "You do not have permission to access this request.")
+
+
+def public_job_response(job, status):
+    return JsonResponse({**info(job), "token": token(job)}, status=status)
+
+
+def close_jobs(counter, **conditions):
+    now = timezone.now()
+    Job.objects.filter(counter=counter, status__in=ACTIVE, **conditions).update(status="expired", expires=now + HOUR)
+
+
+def purge_expired():
+    now = timezone.now()
+    expired = Job.objects.filter(expires__lte=now)
+    expired.exclude(status__in=ACTIVE).delete()
+    expired.filter(status__in=ACTIVE).update(status="expired", expires=now + HOUR)
+    Invitation.objects.filter(expires__lte=now).delete()
+
+
+def text_field(data, key, length, message):
+    value = data.get(key)
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= length or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", value):
+        raise ApiError(400, message)
+    return value.strip()
+
+
+def price(data, key):
+    try:
+        value = Decimal(str(data[key]))
+        if not value.is_finite() or not 0 <= value <= 1000 or value != value.quantize(Decimal("0.01")):
+            raise ValueError
+        return value
+    except (KeyError, ValueError, InvalidOperation):
+        raise ApiError(400, "Enter page prices from 0 to 1,000 with up to two decimal places.") from None
+
+
+@api("GET", "POST")
+def profile(request):
+    user = require_account(request)
+    if request.method == "GET":
+        counter = Counter.objects.filter(owner=user).first()
+        return {
+            "counter": counter_info(counter, owner=True) if counter else None,
+            "offices": [counter_info(item.counter) for item in OfficeMember.objects.select_related("counter").filter(user=user, counter__kind="office")],
+        }
+
+    data = payload(request)
+    fields = {
+        "name": text_field(data, "name", 60, "Enter a shop or office name."),
+        "operator": text_field(data, "operator", 60, "Enter the operator’s name."),
+        "phone": text_field(data, "phone", 30, "Enter a contact phone number."),
+        "kind": data.get("kind"), "paper": data.get("paper"), "sides": data.get("sides"),
+        "default_colour": data.get("defaultColour"), "bw": price(data, "bw"), "colour": price(data, "colour"),
+    }
+    if not re.fullmatch(r"[+\d][\d .()+-]{5,29}", fields["phone"]):
+        raise ApiError(400, "Enter a valid contact phone number.")
+    if fields["kind"] not in ("shop", "office") or fields["paper"] not in PAPER or fields["sides"] not in SIDES or fields["default_colour"] not in COLOURS:
+        raise ApiError(400, "Check your counter type and printer settings.")
+    with transaction.atomic():
+        # Serialize the first registration and later profile edits for this owner.
+        get_user_model().objects.select_for_update().get(pk=user.pk)
+        counter = Counter.objects.select_for_update().filter(owner=user).first()
+        if counter is None:
+            limit(request, "counter", 20)
+            counter = Counter.objects.create(owner=user, **fields)
+        else:
+            if counter.kind != fields["kind"]:
+                close_jobs(counter)
+                counter.auto_print = False
+            for key, value in fields.items():
+                setattr(counter, key, value)
+            counter.save()
+    return counter_info(counter, owner=True)
+
+
+@api("POST")
+@transaction.atomic
+def counter_settings(request):
+    user = require_account(request)
+    counter = Counter.objects.select_for_update().filter(owner=user).first()
+    if counter is None:
+        raise ApiError(404, "Create your shop or office profile first.")
+    data = payload(request)
+    if not data or any(key not in ("open", "autoPrint") or type(value) is not bool for key, value in data.items()):
+        raise ApiError(400, "Check your counter settings.")
+    if "open" in data:
+        counter.is_open = data["open"]
+        if not counter.is_open:
+            counter.auto_print = False
+            close_jobs(counter)
+    if "autoPrint" in data and counter.is_open:
+        counter.auto_print = data["autoPrint"]
+    counter.save(update_fields=["is_open", "auto_print"])
+    return counter_info(counter, owner=True)
+
+
+@api("GET", "POST")
+@transaction.atomic
+def members(request):
+    user = require_account(request)
+    counter = Counter.objects.select_for_update().filter(owner=user, kind="office").first()
+    if counter is None:
+        raise ApiError(404, "Create an office profile first.")
+    if request.method == "GET":
+        return list(OfficeMember.objects.filter(counter=counter).values("id", "user__email").order_by("user__email"))
+    data = payload(request)
+    if data.get("action") == "invite":
+        limit(request, "invitation", 30)
+        invite = secrets.token_urlsafe(32)
+        Invitation.objects.create(counter=counter, digest=sha256(invite.encode()).hexdigest(), expires=timezone.now() + timedelta(days=1))
+        return {"invite": invite}
+    if data.get("action") == "remove" and type(data.get("id")) is int:
+        member = OfficeMember.objects.filter(counter=counter, pk=data["id"]).first()
+        if member:
+            close_jobs(counter, submitter_id=member.user_id)
+            member.delete()
+        return {"ok": True}
+    raise ApiError(400, "Choose an office member action.")
+
+
+@api("POST")
+@transaction.atomic
+def join_office(request):
+    user = require_account(request)
+    limit(request, "join-office", 25)
+    code = payload(request).get("invite")
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
+        raise ApiError(400, "The office invitation is invalid.")
+    digest = sha256(code.encode()).hexdigest()
+    query = Invitation.objects.filter(digest=digest, expires__gt=timezone.now())
+    counter_id = query.values_list("counter_id", flat=True).first()
+    counter = Counter.objects.select_for_update().filter(pk=counter_id, kind="office").first() if counter_id else None
+    invitation = query.first() if counter else None
+    if not invitation:
+        raise ApiError(404, "This invitation expired or was already used. Ask the office admin for a new link.")
+    if counter.owner_id != user.pk:
+        OfficeMember.objects.get_or_create(counter=counter, user=user)
+        invitation.delete()
+    return counter_info(counter)
+
+
+@api("GET")
+def shop(request, code):
+    counter = get_counter(code)
+    may_submit(request.user, counter)
+    return counter_info(counter)
+
+
+def valid_pages(value):
+    return type(value) is int and 1 <= value <= 100
+
+
+@api("GET", "POST")
+@transaction.atomic
+def shop_jobs(request, code):
+    counter = get_counter(code, lock=request.method == "POST")
+    now = timezone.now()
+    if request.method == "GET":
+        if require_account(request).pk != counter.owner_id:
+            raise ApiError(403, "Only the operator can view this print queue.")
+        return [info(job) for job in Job.objects.filter(counter=counter, expires__gt=now).select_related("counter").order_by("created")]
+
+    may_submit(request.user, counter)
+    if not counter.is_open:
+        raise ApiError(409, "This counter is closed. Ask the operator to reopen it.")
+    limit(request, "draft", 30)
+    data = payload(request)
+    name, size, pages = data.get("name"), data.get("size"), data.get("pages")
+    if not isinstance(name, str) or len(name) > 160 or not JOB_NAME.fullmatch(name) or re.search(r"[\ud800-\udfff]", name):
+        raise ApiError(400, "Choose a PDF, Word document or image with a valid filename.")
+    if type(size) is not int or not 1 <= size <= 20 * 1024 * 1024:
+        raise ApiError(413, "File is too large. Maximum file size is 20 MB.")
+    if not valid_pages(pages) and not (pages is None and name.lower().endswith(".pdf")):
+        raise ApiError(400, "Choose a document with 1 to 100 pages.")
+    submitter_id = request.user.pk if counter.kind == "office" else None
+    key = data.get("requestKey")
+    if key is not None:
+        try:
+            if not isinstance(key, str) or str(UUID(key)) != key or UUID(key).version != 4:
+                raise ValueError
+        except ValueError:
+            raise ApiError(400, "Invalid print request.") from None
+        prior = Job.objects.filter(counter=counter, request_key=key).first()
+        if prior:
+            if prior.status != "draft" or prior.expires <= now or prior.name != name or prior.size != size or (pages is not None and prior.pages != pages) or prior.submitter_id != submitter_id:
+                raise ApiError(409, "This request can no longer be opened. Try again.")
+            return public_job_response(prior, 200)
+    if Job.objects.filter(counter=counter, status__in=ACTIVE, expires__gt=now).count() >= 20:
+        raise ApiError(503, "This print queue is full. Try again shortly.")
+    counter.sequence += 1
+    counter.save(update_fields=["sequence"])
+    item = Job.objects.create(
+        counter=counter, submitter_id=submitter_id, number=counter.sequence, request_key=key,
+        name=name, size=size, pages=pages, expires=now + timedelta(minutes=15), paper=counter.paper,
+        settings={"colour": counter.default_colour, "sides": counter.sides, "range": "all", "copies": 1},
+    )
+    return public_job_response(item, 201)
+
+
+def selected_pages(value, count):
+    if value == "all":
+        return count
+    if not isinstance(value, str) or not 1 <= len(value) <= 500:
+        raise ApiError(400, "Enter a page range, for example 1-3, 5.")
+    result = set()
+    for part in value.split(","):
+        match = re.fullmatch(r"(\d+)(?:\s*-\s*(\d+))?", part.strip(), re.ASCII)
+        if not match:
+            raise ApiError(400, "Enter a valid page range, for example 1-3, 5.")
+        first, last = int(match[1]), int(match[2] or match[1])
+        if not 1 <= first <= last <= count:
+            raise ApiError(400, f"Pages must be between 1 and {count}.")
+        result.update(range(first, last + 1))
+    return len(result)
+
+
+@api("GET", "POST")
+@transaction.atomic
+def job_view(request, job_id, operation=None):
+    if operation in ("original", "pages"):
+        raise ApiError(410, "Files are available only in the shop browser.")
+    query = Job.objects.select_related("counter").filter(pk=job_id)
+    if request.method == "POST":
+        query = query.select_for_update(of=("self",))
+    job = query.first()
+    if job is None:
+        raise ApiError(404, "Print request is no longer available.")
+    role = job_role(job, request.user, bearer(request))
+    now = timezone.now()
+    if job.expires <= now:
+        if job.status not in ACTIVE:
+            raise ApiError(410, "Print request expired.")
+        job.status = "expired"
+        job.expires = now + HOUR
+        if request.method == "POST":
+            job.save(update_fields=["status", "expires"])
+    if operation is None and request.method == "GET":
+        return info(job)
+    if request.method != "POST" or operation is None:
+        raise ApiError(405, "This method is unavailable.")
+    if job.status not in ACTIVE:
+        raise ApiError(409, "This request is closed.")
+
+    data = payload(request)
+    owner = role == "shop"
+    if operation == "received" and owner:
+        received, pages, error = data.get("received"), data.get("pages", job.pages), data.get("error", "")
+        if type(received) is not bool or not isinstance(error, str) or len(error) > 200 or re.search(r"[\x00\ud800-\udfff]", error):
+            raise ApiError(400, "Invalid receipt.")
+        if received:
+            if not valid_pages(pages):
+                raise ApiError(400, "Choose a document with 1 to 100 pages.")
+            if job.pages is not None and job.pages != pages:
+                raise ApiError(409, "The page count does not match this print request.")
+            job.pages = pages
+        job.received, job.file_error = received, "" if received else error
+    elif operation == "submit" and not owner and job.status == "draft":
+        if not job.received:
+            raise ApiError(409, "Keep both devices open until the file reaches the shop.")
+        colour, sides, copies, page_range, allow_edit = (data.get(key) for key in ("colour", "sides", "copies", "range", "allowEdit"))
+        if colour not in COLOURS or sides not in SIDES or type(copies) is not int or not 1 <= copies <= 20 or type(allow_edit) is not bool:
+            raise ApiError(400, "Check the print settings. Copies must be between 1 and 20.")
+        sheets = selected_pages(page_range, job.pages) * copies
+        if sheets > 200:
+            raise ApiError(400, "Use at most 200 printed pages including copies.")
+        job.settings = {"colour": colour, "sides": sides, "copies": copies, "range": page_range}
+        job.total = sheets * getattr(job.counter, colour)
+        job.allow_edit, job.status, job.expires = allow_edit, "pending", now + HOUR
+    elif operation == "permission" and not owner and type(data.get("allowEdit")) is bool:
+        job.allow_edit = data["allowEdit"]
+    elif operation == "action":
+        action = data.get("action")
+        if action == "cancel" and not owner and job.status in ("draft", "pending"):
+            job.status, job.expires = "cancelled", now + HOUR
+        elif action == "reject" and owner and job.status == "pending":
+            job.status, job.expires = "rejected", now + HOUR
+        elif action == "approve" and owner and job.received and job.status == "pending":
+            if data.get("automatic", False) and not job.counter.auto_print:
+                raise ApiError(409, "Automatic printing is turned off at this counter.")
+            job.status = "printing"
+        elif action == "complete" and owner and job.status == "printing":
+            job.status, job.expires = "ready", now + HOUR
+        else:
+            raise ApiError(409, "This action is unavailable for the current request.")
+    else:
+        raise ApiError(403, "This action is unavailable for this account or request.")
+    job.save()
+    return info(job)

@@ -1,18 +1,22 @@
-# Device-to-device print verification — 14 December 2026
+# Scaprin release verification · 26 December 2026
 
-Validated locally with Node.js 24.12.0, Next.js 16.5.1 and Google Chrome against a production build.
+## Direct Windows printing
 
-- `npm run typecheck` — passed.
-- `npm run build` — passed; browser rendering assets generated from pinned PDF.js dependency.
-- `npm test` — 16 passed.
-- `npm run test:e2e` — 12 passed, using actual local WebRTC data channels between separate browser contexts.
-- `git diff --check` — passed.
-- Desktop dashboard screenshot inspected. Mobile overflow checks passed at 390px; the shop QR decoded to its customer link.
+The laptop companion routes approved and automatic jobs to the chosen physical Windows printer. The web tests capture requests to a simulated bridge and fail if the product calls the browser print dialog. The bridge unit test checks the source origin, connection key, printer requirement, request validation and duplicate dispatch. Physical Windows driver output requires a check on the shop laptop.
 
-Backend checks cover metadata-only queues with no document filesystem operations, rejection of multipart uploads, unavailable HTTP original/preview endpoints, the exact 20 MB boundary, malformed/oversized metadata, page/copy/range limits, receipt state, consent metadata, lifecycle and capability revocation. Signaling tests verify matching customer/operator authorization, connection-description forwarding, rejection of file message types, size bounds and reconnect behavior. Legacy generic protocol/signaling checks remain green.
+## Initial account and queue release
 
-Browser checks cover image, PDF and DOCX transfers; browser-only page counting and rendering; print windows obtaining pages from the dashboard without HTTP file requests; copy duplication and prices; download-button consent/revocation; exact downloaded original byte equality; closure clearing print pages; oversized selections and dropped files rejected before any POST; recovery with a valid selection; proxy HTML errors; HTTPS guidance; shop refresh; both tabs refreshing and source reselection; two simultaneous customers with separate file contents; QR/manual-code fallback; and mobile layout. HTTP request bodies in PDF/DOCX flows are JSON metadata below 4 KB and contain no document content.
+## Production
 
-The receiving browser holds original bytes. Consent controls the app's download button and cannot prevent extraction by someone controlling that browser. Files are retained only in application memory; no IndexedDB/localStorage document persistence is implemented. The app releases references and object URLs on closure; it cannot guarantee deletion of browser/OS caches, swap, downloaded files or printer copies.
+The release runs on scaprin.com with the existing Nginx and TURN services. The active release directory is `/var/www/scaprin-releases/20261226-scan-to-print` and the Docker Compose project is `droply`. The Next.js frontend, Django backend and PostgreSQL database passed their container health checks. The public HTTPS health endpoint returned `{"status":"ok","service":"scaprin","backend":"django"}`.
 
-Physical printing, actual iPhone camera/file-picker behavior, public HTTPS, cross-network STUN/TURN connectivity, Docker build/execution and the deployed Nginx config were not tested. Browser print-dialog calls are stubbed. These source changes have not been deployed. The public HTTP IP route is insufficient for this implementation's secure-context requirement; production transfers require trusted HTTPS and some networks require a TURN relay.
+A Chromium smoke test on the live site registered a temporary operator, opened the permanent customer link in a separate browser context, transferred an image with WebRTC, dispatched a manual print and rendered its print surface to a one-page A4 PDF. The customer sent a second document to the same counter, the automatic print setting dispatched it, and the customer returned home after the operator marked it ready. The QR code persisted across dashboard reload and password sign-in.
+
+Google OAuth is available in the code and requires a production web client ID and secret. The Google server flow is covered with mocked identity exchange in Django tests. The browser smoke test verified print output through Chromium without using the shop's physical printer.
+
+## Local checks
+
+- Next.js production build, TypeScript and `git diff --check`.
+- 4 Django API tests against PostgreSQL for account sessions, permanent counters, permissions, office invitations and revocation, metadata-only requests, request retries, print status transitions and Google state and nonce handling.
+- 8 Node protocol and generic signaling tests.
+- 17 browser tests for actual WebRTC transfer, local PDF/DOCX/image preparation, range and copy handling, duplex copy separation, sequential printing, automatic printing, print output cleanup, private office access, recovery after refresh, customer consent and mobile layout.
