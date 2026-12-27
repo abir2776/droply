@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ArrowRight, QrCode } from 'lucide-react';
+import { asciiDigits, useLanguage } from '../lib/language';
 import { api, type Account, type Profile } from '../lib/print-client';
 
 export function AccountForm({ account, mode, setMode, submit, busy }: {
@@ -11,22 +12,23 @@ export function AccountForm({ account, mode, setMode, submit, busy }: {
   submit: (mode: 'login' | 'register', data: { email: string; password: string }) => void;
   busy: boolean;
 }) {
+  const { t } = useLanguage();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   return <section className="setup-card">
-    <h1>{mode === 'register' ? 'Create your account' : 'Log in to Scaprin'}</h1>
-    <p className="muted">Manage a permanent shop QR or access your office print queue.</p>
+    <h1>{mode === 'register' ? t("Create your account") : t("Log in to Scaprin")}</h1>
+    <p className="muted">{t("Manage a permanent shop QR or access your office print queue.")}</p>
     <form onSubmit={event => { event.preventDefault(); submit(mode, { email, password }); }}>
-      <label>Email<input type="email" autoComplete="username" maxLength={150} value={email} onChange={event => setEmail(event.target.value)} required /></label>
-      <label>Password<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={mode === 'register' ? 10 : undefined} maxLength={128} value={password} onChange={event => setPassword(event.target.value)} required /></label>
-      <button className="primary full" disabled={busy || !account}>{mode === 'register' ? 'Register' : 'Log in'} <ArrowRight size={16} /></button>
+      <label>{t("Email")}<input type="email" autoComplete="username" maxLength={150} value={email} onChange={event => setEmail(event.target.value)} required /></label>
+      <label>{t("Password")}<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={mode === 'register' ? 10 : undefined} maxLength={128} value={password} onChange={event => setPassword(event.target.value)} required /></label>
+      <button className="primary full" disabled={busy || !account}>{mode === 'register' ? t("Register") : t("Log in")} <ArrowRight size={16} /></button>
     </form>
-    <div className="or-divider">or use your Google account</div>
-    {account?.google ? <GoogleLink>Continue with Google</GoogleLink> :
-      <button className="secondary full" disabled>Continue with Google</button>}
-    {account && !account.google && <p className="fine-print">Google sign-in is currently unavailable.</p>}
+    <div className="or-divider">{t("or use your Google account")}</div>
+    {account?.google ? <GoogleLink>{t("Continue with Google")}</GoogleLink> :
+      <button className="secondary full" disabled>{t("Continue with Google")}</button>}
+    {account && !account.google && <p className="fine-print">{t("Google sign-in is currently unavailable.")}</p>}
     <button className="text-button" onClick={() => { setPassword(''); setMode(mode === 'register' ? 'login' : 'register'); }}>
-      {mode === 'register' ? 'Already registered? Log in' : 'New to Scaprin? Register'}
+      {mode === 'register' ? t("Already registered? Log in") : t("New to Scaprin? Register")}
     </button>
   </section>;
 }
@@ -43,6 +45,7 @@ export function ProfileForm({ profile, submit, busy, cancel }: {
   busy: boolean;
   cancel?: () => void;
 }) {
+  const { t } = useLanguage();
   const [name, setName] = useState(profile?.name || '');
   const [operator, setOperator] = useState(profile?.operator || '');
   const [phone, setPhone] = useState(profile?.phone || '');
@@ -53,27 +56,27 @@ export function ProfileForm({ profile, submit, busy, cancel }: {
   const [bw, setBw] = useState(String(profile?.bw ?? 2));
   const [colour, setColour] = useState(String(profile?.colour ?? 10));
   return <section className="setup-card">
-    <h2>{profile ? 'Counter profile' : 'Set up your print counter'}</h2>
-    <form onSubmit={event => { event.preventDefault(); submit({ name, operator, phone, kind, paper, sides, defaultColour, bw, colour }); }}>
-      <label>Counter type<select value={kind} onChange={event => setKind(event.target.value as Profile['kind'])}><option value="shop">Print shop</option><option value="office">Private office</option></select></label>
-      <label>{kind === 'shop' ? 'Shop name' : 'Office name'}<input value={name} onChange={event => setName(event.target.value)} maxLength={60} required /></label>
+    <h2>{profile ? t("Counter profile") : t("Set up your print counter")}</h2>
+    <form onSubmit={event => { event.preventDefault(); submit({ name, operator, phone: asciiDigits(phone), kind, paper, sides, defaultColour, bw, colour }); }}>
+      <label>{t("Counter type")}<select value={kind} onChange={event => setKind(event.target.value as Profile['kind'])}><option value="shop">{t("Print shop")}</option><option value="office">{t("Private office")}</option></select></label>
+      <label>{kind === 'shop' ? t("Shop name") : t("Office name")}<input value={name} onChange={event => setName(event.target.value)} maxLength={60} required /></label>
       <div className="settings-row">
-        <label>Operator name<input value={operator} onChange={event => setOperator(event.target.value)} maxLength={60} required /></label>
-        <label>Phone number<input type="tel" autoComplete="tel" value={phone} onChange={event => setPhone(event.target.value)} maxLength={30} required /></label>
+        <label>{t("Operator name")}<input value={operator} onChange={event => setOperator(event.target.value)} maxLength={60} required /></label>
+        <label>{t("Phone number")}<input type="tel" autoComplete="tel" value={phone} onChange={event => setPhone(event.target.value)} maxLength={30} required /></label>
       </div>
-      <label>Paper size<select value={paper} onChange={event => setPaper(event.target.value)}>{['A4', 'Letter', 'Legal', 'A3'].map(size => <option key={size}>{size}</option>)}</select></label>
+      <label>{t("Paper size")}<select value={paper} onChange={event => setPaper(event.target.value)}>{['A4', 'Letter', 'Legal', 'A3'].map(size => <option key={size} value={size}>{t(size)}</option>)}</select></label>
       <div className="settings-row">
-        <label>Default sides<select value={sides} onChange={event => setSides(event.target.value as Profile['sides'])}><option value="single">Single sided</option><option value="double">Double sided</option></select></label>
-        <label>Default colour<select value={defaultColour} onChange={event => setDefaultColour(event.target.value as Profile['defaultColour'])}><option value="bw">Black & white</option><option value="colour">Colour</option></select></label>
+        <label>{t("Default sides")}<select value={sides} onChange={event => setSides(event.target.value as Profile['sides'])}><option value="single">{t("Single sided")}</option><option value="double">{t("Double sided")}</option></select></label>
+        <label>{t("Default colour")}<select value={defaultColour} onChange={event => setDefaultColour(event.target.value as Profile['defaultColour'])}><option value="bw">{t("Black & white")}</option><option value="colour">{t("Colour")}</option></select></label>
       </div>
       <div className="settings-row">
-        <label>B&W / page (৳)<input type="number" min="0" max="1000" step="0.01" value={bw} onChange={event => setBw(event.target.value)} required /></label>
-        <label>Colour / page (৳)<input type="number" min="0" max="1000" step="0.01" value={colour} onChange={event => setColour(event.target.value)} required /></label>
+        <label>{t("B&W / page (৳)")}<input type="number" min="0" max="1000" step="0.01" value={bw} onChange={event => setBw(event.target.value)} required /></label>
+        <label>{t("Colour / page (৳)")}<input type="number" min="0" max="1000" step="0.01" value={colour} onChange={event => setColour(event.target.value)} required /></label>
       </div>
-      {kind === 'office' && <p className="fine-print">Office members need an invitation. You control the queue and printing from this dashboard.</p>}
-      {profile && kind !== profile.kind && <p className="fine-print">Changing the counter type closes active requests and turns off automatic printing.</p>}
-      <button className="primary full" disabled={busy}>{profile ? 'Save profile' : 'Register counter & create QR'} <QrCode size={17} /></button>
-      {cancel && <button type="button" className="text-button" onClick={cancel}>Close settings</button>}
+      {kind === 'office' && <p className="fine-print">{t("Office members need an invitation. You control the queue and printing from this dashboard.")}</p>}
+      {profile && kind !== profile.kind && <p className="fine-print">{t("Changing the counter type closes active requests and turns off automatic printing.")}</p>}
+      <button className="primary full" disabled={busy}>{profile ? t("Save profile") : t("Register counter & create QR")} <QrCode size={17} /></button>
+      {cancel && <button type="button" className="text-button" onClick={cancel}>{t("Close settings")}</button>}
     </form>
   </section>;
 }
@@ -81,6 +84,7 @@ export function ProfileForm({ profile, submit, busy, cancel }: {
 type Member = { id: number; user__email: string };
 
 export function OfficeMembers() {
+  const { t, errorText } = useLanguage();
   const [members, setMembers] = useState<Member[] | null>(null);
   const [invite, setInvite] = useState('');
   const [error, setError] = useState('');
@@ -104,11 +108,11 @@ export function OfficeMembers() {
     }
   }
   return <section className="setup-card">
-    <h2>Office access</h2>
-    <p className="muted">Send a one-use invitation to each employee. Links expire in 24 hours.</p>
-    <button className="secondary" disabled={busy} onClick={() => void change('invite')}>Create invitation link</button>
-    {invite && <label>Invitation link<input value={invite} readOnly onFocus={event => event.target.select()} /></label>}
-    {members?.length ? <ul className="office-list">{members.map(member => <li key={member.id}>{member.user__email} <button className="text-button" disabled={busy} onClick={() => void change('remove', member.id)}>Remove access</button></li>)}</ul> : members && <p className="fine-print">No employees have joined yet.</p>}
-    {error && <p role="alert" className="field-error">{error}</p>}
+    <h2>{t("Office access")}</h2>
+    <p className="muted">{t("Send a one-use invitation to each employee. Links expire in 24 hours.")}</p>
+    <button className="secondary" disabled={busy} onClick={() => void change('invite')}>{t("Create invitation link")}</button>
+    {invite && <label>{t("Invitation link")}<input value={invite} readOnly onFocus={event => event.target.select()} /></label>}
+    {members?.length ? <ul className="office-list">{members.map(member => <li key={member.id}>{member.user__email} <button className="text-button" disabled={busy} onClick={() => void change('remove', member.id)}>{t("Remove access")}</button></li>)}</ul> : members && <p className="fine-print">{t("No employees have joined yet.")}</p>}
+    {error && <p role="alert" className="field-error">{errorText(error)}</p>}
   </section>;
 }

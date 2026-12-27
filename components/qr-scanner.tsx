@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Camera, X } from 'lucide-react';
-import { brandName } from '../lib/brand.mjs';
+import { useLanguage } from '../lib/language';
 
 export function QrScanner({ onScan, onClose }: { onScan: (value: string) => void; onClose: () => void }) {
+  const { t, errorText } = useLanguage();
   const video = useRef<HTMLVideoElement>(null);
   const callback = useRef(onScan);
   callback.current = onScan;
@@ -28,13 +29,13 @@ export function QrScanner({ onScan, onClose }: { onScan: (value: string) => void
   }, []);
   return <div className="modal-backdrop" onClick={onClose}>
     <section className="scanner-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title" onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
-      <button className="icon-button modal-close" onClick={onClose} aria-label="Close camera" autoFocus><X size={20} /></button>
+      <button className="icon-button modal-close" onClick={onClose} aria-label={t("Close camera")} autoFocus><X size={20} /></button>
       <div className="small-icon"><Camera size={22} /></div>
-      <h2 id="scan-title">Scan. Send. Print.</h2>
-      <p>Point your camera at the print shop’s {brandName} QR code.</p>
+      <h2 id="scan-title">{t("Scan. Send. Print.")}</h2>
+      <p>{t("Point your camera at the print shop’s QR code.")}</p>
       <div className="camera-frame"><video ref={video} autoPlay muted playsInline /><div className="viewfinder" /></div>
-      {error && <div className="alert" role="alert">{error}</div>}
-      <button className="secondary full" onClick={onClose}>Enter a code instead</button>
+      {error && <div className="alert" role="alert">{errorText(error)}</div>}
+      <button className="secondary full" onClick={onClose}>{t("Enter a code instead")}</button>
     </section>
   </div>;
 }

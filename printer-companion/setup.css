@@ -9,3 +9,6 @@ button { background: #315e45; color: white; border: 0; border-radius: 8px; paddi
 button:disabled { opacity: .55; }
 .actions { display: flex; gap: 9px; }
 #status { min-height: 24px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+header select { width: auto; margin: 0; font: inherit; }
+:lang(bn) { font-family: "Nirmala UI", "Noto Sans Bengali", Vrinda, system-ui, sans-serif; }

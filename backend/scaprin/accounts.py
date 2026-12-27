@@ -14,22 +14,31 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.oauth2 import id_token
 
-from .http import ApiError, api, limit, payload
-from .models import GoogleIdentity
+from .http import ApiError, api, limit, payload, require_account
+from .models import GoogleIdentity, PrinterGuideSeen
 
 User = get_user_model()
 
 
 def account_state(request):
+    user = request.user
     return {
-        "email": request.user.email if request.user.is_authenticated else None,
+        "email": user.email if user.is_authenticated else None,
         "csrf": get_token(request),
         "google": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+        "printerGuideSeen": user.is_authenticated and PrinterGuideSeen.objects.filter(user_id=user.pk).exists(),
     }
 
 
 @api("GET")
 def session(request):
+    return account_state(request)
+
+
+@api("POST")
+def dismiss_printer_guide(request):
+    user = require_account(request)
+    PrinterGuideSeen.objects.get_or_create(user_id=user.pk)
     return account_state(request)
 
 
@@ -83,7 +92,7 @@ def sign_out(request):
 
 @api("GET")
 def google_start(request):
-    if not account_state(request)["google"]:
+    if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
         raise ApiError(503, "Google sign-in is not configured.")
     limit(request, "google", 20)
     state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)

@@ -17,6 +17,10 @@ class GoogleIdentity(models.Model):
     subject = models.CharField(max_length=255, unique=True)
 
 
+class PrinterGuideSeen(models.Model):
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True)
+
+
 class Counter(models.Model):
     owner = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     code = models.CharField(max_length=10, default=counter_code, unique=True, editable=False)

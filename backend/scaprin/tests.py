@@ -49,6 +49,22 @@ class PrintApiTests(TestCase):
         saved = self.post(self.owner, "/api/print/profile", {**self.profile, "name": "New name"}).json()
         self.assertEqual(saved["code"], code)
 
+    def test_printer_guide_dismissal_is_per_account_and_survives_sign_in(self):
+        path = "/api/account/printer-guide/seen"
+        self.assertFalse(self.owner.get("/api/account/session").json()["printerGuideSeen"])
+        self.assertEqual(self.post(self.customer, path, {}).status_code, 401)
+        self.assertEqual(self.owner.post(path).status_code, 403)
+        self.assertTrue(self.post(self.owner, path, {}).json()["printerGuideSeen"])
+        self.assertTrue(self.post(self.owner, path, {}).json()["printerGuideSeen"])
+        self.post(self.owner, "/api/account/logout", {})
+        self.assertFalse(self.owner.get("/api/account/session").json()["printerGuideSeen"])
+        reply = self.post(self.owner, "/api/account/login", {
+            "email": "owner@example.com", "password": "Print!Desk-534-pw",
+        })
+        self.assertTrue(reply.json()["printerGuideSeen"])
+        self.register(self.customer, "another@example.com")
+        self.assertFalse(self.customer.get("/api/account/session").json()["printerGuideSeen"])
+
     def test_metadata_only_queue_approval_and_retry(self):
         code = self.create_profile()
         url = f"/api/print/shops/{code}/jobs"

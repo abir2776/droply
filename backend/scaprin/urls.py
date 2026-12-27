@@ -19,6 +19,7 @@ urlpatterns = [
     path("api/account/register", accounts.register),
     path("api/account/login", accounts.sign_in),
     path("api/account/logout", accounts.sign_out),
+    path("api/account/printer-guide/seen", accounts.dismiss_printer_guide),
     path("api/account/google", accounts.google_start),
     path("api/account/google/callback", accounts.google_callback),
     path("api/print/profile", queue.profile),

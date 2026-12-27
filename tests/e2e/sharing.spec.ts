@@ -456,3 +456,55 @@ test('office invitation grants print access and the admin controls approval', as
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect' })).toBeVisible();
   } finally { await peers.close(); }
 });
+
+
+test('printer setup is available from the top and appears on the first sign-in only', async ({ page }) => {
+  await page.goto('/');
+  const guide = page.getByRole('region', { name: 'Set up direct printing' });
+  await expect(guide).toHaveCount(0);
+  await page.getByRole('button', { name: 'Printer setup', exact: true }).click();
+  await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' }))
+    .toHaveAttribute('href', '/downloads/scaprin-print-windows-x64.zip');
+  await guide.getByRole('button', { name: 'Close printer setup', exact: true }).first().click();
+  const email = `guide-${randomBytes(7).toString('hex')}@example.com`;
+  await register(page, email);
+  await expect(guide).toBeVisible();
+  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('bn');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'bn');
+  await expect(page.getByRole('heading', { name: 'সরাসরি প্রিন্টিং সেট আপ করুন' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'উইন্ডোজের জন্য Scaprin Print ডাউনলোড করুন' })).toBeVisible();
+  await page.getByRole('button', { name: 'Scaprin-এ এগিয়ে যান' }).click();
+  await expect(page.locator('#printer-setup')).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'আপনার প্রিন্ট কাউন্টার সেট আপ করুন' })).toBeVisible();
+  await expect(page.locator('#printer-setup')).toHaveCount(0);
+  await page.getByRole('combobox', { name: 'ভাষা', exact: true }).selectOption('en');
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await page.getByRole('button', { name: 'Log in', exact: true }).first().click();
+  await page.getByLabel('Email', { exact: true }).fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('Scaprin-test-4x9&password');
+  await page.locator('form').getByRole('button', { name: 'Log in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Set up your print counter' })).toBeVisible();
+  await expect(guide).toHaveCount(0);
+  await page.getByRole('button', { name: 'Printer setup', exact: true }).click();
+  await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' })).toBeVisible();
+});
+
+test('Bangla customers can use Bengali page numbers and operators see localized print requests', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await peers.customer.getByRole('combobox', { name: 'Language', exact: true }).selectOption('bn');
+    await peers.customer.getByLabel('প্রিন্টের ফাইল বেছে নিন').setInputFiles({ name: 'Assignment.png', mimeType: 'image/png', buffer: peers.png });
+    await peers.customer.getByRole('button', { name: 'এগিয়ে যান', exact: true }).click();
+    await expect(peers.customer.getByText('১টি পৃষ্ঠা পাওয়া গেছে')).toBeVisible({ timeout: 20_000 });
+    await expect(peers.customer.getByLabel('পৃষ্ঠা পরিসর', { exact: true })).toHaveValue('সব');
+    await peers.customer.getByLabel('পৃষ্ঠা পরিসর', { exact: true }).fill('১');
+    await peers.customer.getByRole('button', { name: 'দোকানে পাঠান', exact: true }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'অনুমোদনের অপেক্ষায়' })).toBeVisible();
+    await peers.operator.getByRole('combobox', { name: 'Language', exact: true }).selectOption('bn');
+    await expect(peers.operator.getByRole('heading', { name: 'প্রিন্টের অনুরোধ' })).toBeVisible();
+    await peers.operator.getByRole('button', { name: 'অনুমোদন করে প্রিন্ট করুন', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    await expect(peers.operator.getByText(/অনুরোধটি Test physical printer-এর তালিকায় গেছে/)).toBeVisible();
+  } finally { await peers.close(); }
+});

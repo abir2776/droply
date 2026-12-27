@@ -14,7 +14,7 @@ The app accepts documents up to 20 MB, 100 source pages, 20 copies and 200 print
 
 ### Connect a Windows printer
 
-On the shop laptop, download **Scaprin Print for Windows** from the dashboard. Extract the ZIP and run **Scaprin Print.exe**. Choose an installed physical printer, select **Use this printer**, and copy the connection key. Paste it into **Connect printer** on scaprin.com. Allow access to apps on your device if Chrome or Edge asks. Keep the Windows app and the dashboard open. This is a one-time connection for that browser profile.
+The printer guide opens after the first sign-in. Open **Printer setup** at the top any time to see the checklist and download **Scaprin Print for Windows**. Download it on the shop laptop. Extract the ZIP and run **Scaprin Print.exe**. Choose an installed physical printer, select **Use this printer**, and copy the connection key. Paste it into **Connect printer** on scaprin.com. Allow access to apps on your device if Chrome or Edge asks. Keep the Windows app and the dashboard open. This is a one-time connection for that browser profile. The language selector at the top switches the web interface between English and Bangla and remembers the choice in that browser.
 
 **Approve and print** submits directly to the selected Windows queue. Enable **Automatic printing** to submit received requests without approval. Both actions use the same direct connection and suppress the browser preview, date, page title, URL and headers or footers. The Windows app accepts only requests from scaprin.com on the laptop’s loopback interface with its connection key. Rendered pages travel only within the shop computer and are released by the app after submission. The Windows spooler manages its own copy.
 

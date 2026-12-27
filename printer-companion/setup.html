@@ -9,17 +9,23 @@
 </head>
 <body>
   <main>
-    <h1>Scaprin Print</h1>
-    <p>Choose the printer connected to this computer. Keep this app running while you use the Scaprin shop dashboard.</p>
+    <header>
+      <h1>Scaprin Print</h1>
+      <select id="language" aria-label="Language">
+        <option value="en" lang="en">English</option>
+        <option value="bn" lang="bn">বাংলা</option>
+      </select>
+    </header>
+    <p id="intro">Choose the printer connected to this computer. Keep this app running while you use the Scaprin shop dashboard.</p>
     <form>
-      <label for="printer">Windows printer</label>
+      <label id="printer-label" for="printer">Windows printer</label>
       <select id="printer" required></select>
       <div class="actions">
         <button id="save" type="submit">Use this printer</button>
         <button id="refresh" type="button">Refresh printers</button>
       </div>
     </form>
-    <p>Copy the connection key and paste it into <strong>Connect printer</strong> on your shop dashboard.</p>
+    <p id="pair">Copy the connection key and paste it into Connect printer on your shop dashboard.</p>
     <button id="copy" type="button">Copy connection key</button>
     <p id="status" role="status" aria-live="polite"></p>
   </main>

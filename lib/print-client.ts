@@ -1,11 +1,11 @@
-export type Account = { email: string | null; csrf: string; google: boolean };
+export type Account = { email: string | null; csrf: string; google: boolean; printerGuideSeen: boolean };
 export type Shop = { code: string; name: string; bw: number; colour: number; open: boolean; kind: 'shop' | 'office'; paper: string; defaultColour: PrintSettings['colour']; sides: PrintSettings['sides'] };
 export type Profile = Shop & { operator: string; phone: string; autoPrint: boolean };
 export type ProfileState = { counter: Profile | null; offices: Shop[] };
 export type PrintSettings = { colour: 'bw' | 'colour'; sides: 'single' | 'double'; range: string; copies: number };
 export type Job = { id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; paper: string; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; token?: string };
 export const labels: Record<Job['status'], string> = { draft: 'Choose print settings', pending: 'Needs approval', printing: 'Printing', ready: 'Ready to collect', rejected: 'Rejected', cancelled: 'Cancelled', expired: 'Expired' };
-export const money = (value: number) => `৳${value.toLocaleString('en-BD', { maximumFractionDigits: 2 })}`;
+export const money = (value: number, language: 'en' | 'bn' = 'en') => `৳${value.toLocaleString(language === 'bn' ? 'bn-BD' : 'en-BD', { maximumFractionDigits: 2 })}`;
 
 let csrfToken = '';
 let sessionRequest: Promise<Account> | undefined;
