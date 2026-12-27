@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, QrCode } from 'lucide-react';
 import { asciiDigits, useLanguage } from '../lib/language';
-import { api, type Account, type Profile } from '../lib/print-client';
+import { api, money, type Account, type Profile } from '../lib/print-client';
 
 export function AccountForm({ account, mode, setMode, submit, busy }: {
   account: Account | null;
@@ -78,6 +78,33 @@ export function ProfileForm({ profile, submit, busy, cancel }: {
       <button className="primary full" disabled={busy}>{profile ? t("Save profile") : t("Register counter & create QR")} <QrCode size={17} /></button>
       {cancel && <button type="button" className="text-button" onClick={cancel}>{t("Close settings")}</button>}
     </form>
+  </section>;
+}
+
+export function ProfileSummary({ profile, email, edit, busy }: {
+  profile: Profile;
+  email: string;
+  edit: () => void;
+  busy: boolean;
+}) {
+  const { language, t } = useLanguage();
+  const details = [
+    [profile.kind === 'shop' ? 'Shop name' : 'Office name', profile.name],
+    ['Counter type', t(profile.kind === 'shop' ? 'Print shop' : 'Private office')],
+    ['Operator name', profile.operator],
+    ['Phone number', profile.phone],
+    ['Email', email],
+    ['Shop code', profile.code],
+    ['Paper size', t(profile.paper)],
+    ['Default sides', t(profile.sides === 'single' ? 'Single sided' : 'Double sided')],
+    ['Default colour', t(profile.defaultColour === 'bw' ? 'Black & white' : 'Colour')],
+    ['B&W / page (৳)', money(profile.bw, language)],
+    ['Colour / page (৳)', money(profile.colour, language)],
+  ];
+  return <section className="profile-summary setup-card">
+    <h2>{t('Counter profile')}</h2>
+    <dl>{details.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}</dl>
+    <button className="primary" type="button" disabled={busy} onClick={edit}>{t('Edit profile')}</button>
   </section>;
 }
 

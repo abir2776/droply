@@ -79,3 +79,18 @@ class Job(models.Model):
             models.UniqueConstraint(fields=["counter", "request_key"], name="job_request_key_unique"),
         ]
         indexes = [models.Index(fields=["counter", "status"])]
+
+
+class CompletedPrint(models.Model):
+    counter = models.ForeignKey(Counter, on_delete=models.CASCADE)
+    number = models.PositiveBigIntegerField()
+    name = models.CharField(max_length=160)
+    completed_at = models.DateTimeField()
+    printed_pages = models.PositiveSmallIntegerField()
+    paper = models.CharField(max_length=6)
+    settings = models.JSONField()
+    charge = models.DecimalField(max_digits=9, decimal_places=2)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["counter", "number"], name="completed_print_number_unique")]
+        indexes = [models.Index(fields=["counter", "-completed_at"], name="completed_print_date")]

@@ -1,11 +1,15 @@
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
+from django.utils import timezone
 
-from .models import Counter, Job
+from .models import CompletedPrint, Counter, Job
+from .queue import purge_expired
 
 
 class PrintApiTests(TestCase):
@@ -102,8 +106,10 @@ class PrintApiTests(TestCase):
         self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "finished"}, **station_auth).status_code, 403)
         dispatch_auth = {"HTTP_AUTHORIZATION": f"Bearer {approved['dispatch']['token']}"}
         self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "queued"}, **dispatch_auth).json()["status"], "printing")
+        self.assertFalse(CompletedPrint.objects.exists())
         self.post(self.owner, "/api/print/profile/settings", {"autoPrint": False})
         self.assertEqual(station_client.get("/api/print/station", **station_auth).status_code, 403)
+        self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "finished"}, **dispatch_auth).json()["status"], "ready")
         self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "finished"}, **dispatch_auth).json()["status"], "ready")
         self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "queued"}, **dispatch_auth).json()["status"], "ready")
         self.assertEqual(self.customer.get(route, **auth).json()["status"], "ready")
@@ -113,6 +119,39 @@ class PrintApiTests(TestCase):
             HTTP_AUTHORIZATION=f"Bearer {another['token']}",
         )
         self.assertEqual(cancelled.json()["status"], "cancelled")
+        Job.objects.filter(pk=item["id"]).update(expires=timezone.now())
+        purge_expired()
+        self.assertFalse(Job.objects.filter(pk=item["id"]).exists())
+        report = self.owner.get("/api/print/profile/reports", {"period": "year"}).json()
+        self.assertEqual((report["documents"], report["printedPages"], Decimal(report["income"])), (1, 4, Decimal("9")))
+        self.assertEqual(report["items"][0]["code"], item["code"])
+
+    def test_reports_filter_on_local_completion_dates_and_only_show_owned_records(self):
+        code = self.create_profile()
+        own_id = Counter.objects.get(code=code).id
+        self.register(self.customer, "other-shop@example.com")
+        other_code = self.post(self.customer, "/api/print/profile", self.profile).json()["code"]
+        other_id = Counter.objects.get(code=other_code).id
+        route = "/api/print/profile/reports"
+        self.assertEqual(Client().get(route).status_code, 401)
+        data = {"name": "same-name.pdf", "paper": "A4", "settings": {"range": "all"}, "printed_pages": 2, "charge": Decimal("4.50")}
+        included = datetime(2025, 12, 26, 18, 0, tzinfo=UTC)
+        excluded = datetime(2025, 12, 26, 17, 59, 59, tzinfo=UTC)
+        CompletedPrint.objects.create(**data, number=1, counter_id=own_id, completed_at=included)
+        CompletedPrint.objects.create(**data, number=2, counter_id=own_id, completed_at=excluded)
+        CompletedPrint.objects.create(**data, number=3, counter_id=other_id, completed_at=included)
+        options = {"period": "custom", "start": "2025-12-27", "end": "2025-12-27"}
+        self.assertEqual([item["code"] for item in self.owner.get(route, options).json()["items"]], ["A-1"])
+        self.assertEqual([item["code"] for item in self.customer.get(route, options).json()["items"]], ["A-3"])
+        self.assertEqual(self.owner.get(route, {**options, "end": "2025-12-26"}).status_code, 400)
+        with patch("scaprin.reports.timezone.localdate", return_value=date(2025, 12, 27)):
+            for period, start, end in [
+                ("week", "2025-12-22", "2025-12-28"),
+                ("month", "2025-12-01", "2025-12-31"),
+                ("year", "2025-01-01", "2025-12-31"),
+            ]:
+                result = self.owner.get(route, {"period": period}).json()
+                self.assertEqual((result["start"], result["end"], result["documents"]), (start, end, 2))
 
     def test_office_access_is_bound_to_invited_account(self):
         code = self.create_profile("office")

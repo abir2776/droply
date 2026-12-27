@@ -13,7 +13,7 @@ from django.utils.crypto import salted_hmac
 from django.views.decorators.csrf import csrf_exempt
 
 from .http import ApiError, api, bearer, limit, payload, require_account
-from .models import Counter, Invitation, Job, OfficeMember
+from .models import CompletedPrint, Counter, Invitation, Job, OfficeMember
 
 ACTIVE = ("draft", "pending", "printing")
 PAPER = ("A4", "Letter", "Legal", "A3")
@@ -242,7 +242,8 @@ def dispatch_report(request, job_id):
     state = payload(request).get("state")
     if state not in ("queued", "finished", "failed", "unconfirmed"):
         raise ApiError(400, "Invalid print status.")
-    if job.status != "printing" or job.expires <= timezone.now():
+    now = timezone.now()
+    if job.status != "printing" or job.expires <= now:
         # A matching late or repeated receipt is acknowledged without reopening the request.
         return {"status": job.status}
     if (state == "queued" and job.dispatch_state in ("failed", "unconfirmed")) or (
@@ -251,7 +252,12 @@ def dispatch_report(request, job_id):
         return {"status": job.status}
     job.dispatch_state = state
     if state == "finished":
-        job.status, job.expires = "ready", timezone.now() + HOUR
+        job.status, job.expires = "ready", now + HOUR
+        CompletedPrint.objects.create(
+            counter_id=job.counter_id, number=job.number, name=job.name,
+            completed_at=now, paper=job.paper, settings=job.settings, charge=job.total,
+            printed_pages=selected_pages(job.settings["range"], job.pages) * job.settings["copies"],
+        )
     job.save(update_fields=["dispatch_state", "status", "expires"])
     return {"status": job.status}
 

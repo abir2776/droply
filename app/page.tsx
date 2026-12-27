@@ -8,7 +8,8 @@ import { localDocument, prepareDocument, type LocalPage } from '../lib/local-doc
 import { isPdfName, printFileError } from '../lib/print-limits.mjs';
 import { usePrintTransfer } from '../lib/use-print-transfer';
 import { QrScanner } from '../components/qr-scanner';
-import { AccountForm, GoogleLink, OfficeMembers, ProfileForm } from '../components/shop-account';
+import { AccountForm, GoogleLink, OfficeMembers, ProfileForm, ProfileSummary } from '../components/shop-account';
+import { PrintReports } from '../components/print-reports';
 import { preparePrintOutput } from '../lib/print-output';
 import { connectStation, sendToPrinter, usePrinterConnection } from '../lib/printer-connection';
 import { PrinterGuide, printerDownload } from '../components/printer-guide';
@@ -17,6 +18,8 @@ import { brandIcon, brandName } from '../lib/brand.mjs';
 import { account, api, type Account, type Job, type Profile, type ProfileState, type Shop, labels, money, pageNumbers } from '../lib/print-client';
 
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
+const dashboardViews = { queue: 'Print queue', reports: 'Print reports', profile: 'Shop profile' } as const;
+type DashboardView = keyof typeof dashboardViews;
 type DraftAttempt = { shopCode: string; file: File; requestKey: string; pages?: number | null };
 function Permission({ allowed, disabled, onChange }: { allowed: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
   const { t } = useLanguage();
@@ -45,6 +48,7 @@ export default function Home() {
   const [owned, setOwned] = useState<Profile | null>(null), [shop, setShop] = useState<Shop | null>(null);
   const [code, setCode] = useState('');
   const [identity, setIdentity] = useState<Account | null>(null), [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [dashboardView, setDashboardView] = useState<DashboardView>('queue');
   const [offices, setOffices] = useState<Shop[]>([]), [officeInvite, setOfficeInvite] = useState(''), [editingProfile, setEditingProfile] = useState(false);
   const [returnShop, setReturnShop] = useState('');
   const showPrinterSetup = role === 'shop' && !officeInvite && !returnShop;
@@ -419,6 +423,7 @@ export default function Home() {
     setJobs([]);
     setOffices([]);
     setEditingProfile(false);
+    setDashboardView('queue');
     seen.current.clear();
   });
   const showAccount = role === 'shop' && !identity?.email;
@@ -496,9 +501,18 @@ export default function Home() {
       <ProfileForm busy={busy} submit={saveProfile} />
       {identity?.google && <GoogleLink>{t("Link a Google account")}</GoogleLink>}
     </div>
-    : <><div className="dashboard-heading"><div><div className="eyebrow">{t("YOUR PRINT COUNTER")}</div><h1>{owned.name}</h1><p className="muted">{owned.open ? t(owned.autoPrint ? 'Automatic printing is enabled.' : 'Approve requests to print from this computer.') : t("The counter is closed. Your QR stays the same.")}</p></div><div className="dashboard-tools"><button className="secondary" onClick={() => void perform(async () => { if (!('Notification' in window)) throw new Error('Desktop notifications are unavailable in this browser.'); const permission = await Notification.requestPermission(); setNotification(permission === 'granted'); if (permission !== 'granted') setNotice('Desktop notifications are blocked. New requests still appear here.'); })}><Bell size={16} />{notification ? t("Notifications on") : t("Enable notifications")}</button><button className="secondary" disabled={busy} onClick={() => setEditingProfile(value => !value)}><Settings size={16} />{t("Counter settings")}</button><button className="text-button" disabled={busy} onClick={() => counterSettings({ open: !owned.open })}>{owned.open ? t("Close counter") : t("Open counter")}</button></div></div>
-    {editingProfile && <div className="counter-settings"><ProfileForm profile={owned} busy={busy} submit={saveProfile} cancel={() => setEditingProfile(false)} />{owned.kind === 'office' && <OfficeMembers />}{identity?.google && <GoogleLink>{t("Link a Google account")}</GoogleLink>}</div>}
-    <div className="dashboard-grid"><aside className="queue-panel"><div className="queue-heading"><h2>{t("Print requests")}</h2><span>{t('{count} new', { count: pending })}</span></div><div className="queue-list">{visibleJobs.length ? [...visibleJobs].reverse().map(item => <button className={`queue-item ${picked?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelected(item.id)}><div><strong>{t("Serial number {code}", { code: item.code })}</strong><span className={`status-dot ${item.status}`} /></div><p>{t("{count} pages", { count: item.pages ?? 0 })} · {item.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(item.settings.copies)}×</p><span className={`status-label ${item.status}`}>{t(labels[item.status])}</span></button>) : <div className="empty-queue"><Printer size={29} /><strong>{t("All quiet at the counter.")}</strong><p>{t("New requests appear here automatically.")}</p></div>}</div><div className="shop-qr"><div className="qr-heading"><QrCode size={16} /><strong>{t("Scan to print")}</strong></div>{invite && <div className="qr-code"><QRCodeSVG value={invite} size={144} level="M" marginSize={2} /></div>}<strong className="shop-code">{owned.code}</strong><p>{t("This QR stays the same when you close or reopen the counter.")}</p><button className="text-button" onClick={() => void perform(async () => { await navigator.clipboard.writeText(invite); setNotice('Customer link copied.'); })}>{t("Copy customer link")} <ArrowRight size={13} /></button></div></aside><section className="workspace">
+    : <><div className="dashboard-heading"><div><div className="eyebrow">{t("YOUR PRINT COUNTER")}</div><h1>{owned.name}</h1><p className="muted">{owned.open ? t(owned.autoPrint ? 'Automatic printing is enabled.' : 'Approve requests to print from this computer.') : t("The counter is closed. Your QR stays the same.")}</p></div><div className="dashboard-tools"><button className="secondary" onClick={() => void perform(async () => { if (!('Notification' in window)) throw new Error('Desktop notifications are unavailable in this browser.'); const permission = await Notification.requestPermission(); setNotification(permission === 'granted'); if (permission !== 'granted') setNotice('Desktop notifications are blocked. New requests still appear here.'); })}><Bell size={16} />{notification ? t("Notifications on") : t("Enable notifications")}</button><button className="secondary" disabled={busy} onClick={() => { setDashboardView('profile'); setEditingProfile(true); }}><Settings size={16} />{t("Counter settings")}</button><button className="text-button" disabled={busy} onClick={() => counterSettings({ open: !owned.open })}>{owned.open ? t("Close counter") : t("Open counter")}</button></div></div>
+    <nav className="dashboard-navigation" aria-label={t('Shop dashboard sections')}>
+      {(Object.entries(dashboardViews) as [DashboardView, string][]).map(([view, label]) =>
+        <button type="button" className="secondary" key={view} aria-pressed={dashboardView === view}
+          onClick={() => { setDashboardView(view); setEditingProfile(false); }}>{t(label)}</button>)}
+    </nav>
+    {dashboardView === 'profile' ? <div className="counter-settings">
+      {editingProfile ? <ProfileForm profile={owned} busy={busy} submit={saveProfile} cancel={() => setEditingProfile(false)} />
+        : <ProfileSummary profile={owned} email={identity?.email ?? ''} edit={() => setEditingProfile(true)} busy={busy} />}
+      {owned.kind === 'office' && <OfficeMembers />}
+      {identity?.google && <GoogleLink>{t("Link a Google account")}</GoogleLink>}
+    </div> : dashboardView === 'reports' ? <PrintReports key={owned.code} /> : <div className="dashboard-grid"><aside className="queue-panel"><div className="queue-heading"><h2>{t("Print requests")}</h2><span>{t('{count} new', { count: pending })}</span></div><div className="queue-list">{visibleJobs.length ? [...visibleJobs].reverse().map(item => <button className={`queue-item ${picked?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelected(item.id)}><div><strong>{t("Serial number {code}", { code: item.code })}</strong><span className={`status-dot ${item.status}`} /></div><p>{t("{count} pages", { count: item.pages ?? 0 })} · {item.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(item.settings.copies)}×</p><span className={`status-label ${item.status}`}>{t(labels[item.status])}</span></button>) : <div className="empty-queue"><Printer size={29} /><strong>{t("All quiet at the counter.")}</strong><p>{t("New requests appear here automatically.")}</p></div>}</div><div className="shop-qr"><div className="qr-heading"><QrCode size={16} /><strong>{t("Scan to print")}</strong></div>{invite && <div className="qr-code"><QRCodeSVG value={invite} size={144} level="M" marginSize={2} /></div>}<strong className="shop-code">{owned.code}</strong><p>{t("This QR stays the same when you close or reopen the counter.")}</p><button className="text-button" onClick={() => void perform(async () => { await navigator.clipboard.writeText(invite); setNotice('Customer link copied.'); })}>{t("Copy customer link")} <ArrowRight size={13} /></button></div></aside><section className="workspace">
       <section className="printer-panel">
         <h2><Printer size={18} /> {t("Shop printer")}</h2>
         {printer ? <div className="printer-connection"><p role="status">{t("Connected to")} <strong>{printer}</strong></p><button className="text-button" disabled={busy} onClick={() => { if (owned.autoPrint) counterSettings({ autoPrint: false }); disconnectPrinter(); }}>{t("Disconnect printer")}</button></div> : <>
@@ -527,6 +541,6 @@ export default function Home() {
           ? 'Windows has not confirmed completion. Check the printer queue before trying again.'
           : 'The customer will see Ready to collect when Windows reports that printing is complete.')}</p>
       {picked.canRetryPrint && !owned.autoPrint && <button className="secondary full" disabled={busy || !printer || !picked.received || !localDocument(picked.id)} onClick={() => void shopAction(picked, 'retry')}>{t("Print again")}</button>}
-    </>}<p className="fine-print"><ShieldCheck size={15} /> {t("Files stay on the devices. A receiving browser can save file contents outside this app; the download switch controls the app’s button. Delete any saved copies after printing.")}</p></div></div></div> : <div className="workspace-empty"><span><Printer size={40} /></span><h2>{picked ? t(labels[picked.status]) : t("A clear counter. A fresh start.")}</h2>{picked ? <><p><strong>{t("Serial number {code}", { code: picked.code })}</strong></p><p>{t("This request is closed. The app has released its local copy.")}</p></> : <p>{t("Share the shop QR with your customers. Select a request here to preview, approve and print.")}</p>}<div className="empty-features"><span><ShieldCheck size={17} /> {t("Customer controls")}</span><span><Check size={17} /> {t("Approve before printing")}</span></div></div>}</section></div></>}
+    </>}<p className="fine-print"><ShieldCheck size={15} /> {t("Files stay on the devices. A receiving browser can save file contents outside this app; the download switch controls the app’s button. Delete any saved copies after printing.")}</p></div></div></div> : <div className="workspace-empty"><span><Printer size={40} /></span><h2>{picked ? t(labels[picked.status]) : t("A clear counter. A fresh start.")}</h2>{picked ? <><p><strong>{t("Serial number {code}", { code: picked.code })}</strong></p><p>{t("This request is closed. The app has released its local copy.")}</p></> : <p>{t("Share the shop QR with your customers. Select a request here to preview, approve and print.")}</p>}<div className="empty-features"><span><ShieldCheck size={17} /> {t("Customer controls")}</span><span><Check size={17} /> {t("Approve before printing")}</span></div></div>}</section></div>}</>}
   </main><footer><span className="footer-brand">{brandName}</span><span>{t("Scan to Print")}</span><span><LockKeyhole size={12} /> {t("Your permission is part of the process.")}</span></footer>{scanner && <QrScanner onClose={() => setScanner(false)} onScan={value => { setScanner(false); let scanned = value; try { const parsed = new URL(value); if (parsed.origin !== location.origin) throw new Error(); scanned = new URLSearchParams(parsed.hash.slice(1)).get('shop') || ''; } catch { if (!/^[A-F0-9]{10}$/i.test(value)) { setError('Scan a shop QR from this website.'); return; } } setCode(scanned); void perform(async () => { await connectToShop(scanned); }); }} />}</>;
 }

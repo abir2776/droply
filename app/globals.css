@@ -78,3 +78,30 @@ html[lang="bn"] .intro h1 { line-height: 1.16; }
 .customer-file-actions button { display: inline-flex; gap: 4px; align-items: center; }
 .draft-serial { margin: 0 0 14px; color: var(--green); font-size: 13px; font-weight: 600; }
 .queue-item strong, .detail-title h2 { overflow-wrap: anywhere; }
+
+.dashboard-navigation { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 20px; }
+.dashboard-navigation [aria-pressed="true"] { background: var(--green); color: white; border-color: var(--green); }
+.dashboard-navigation [aria-pressed="true"]:hover { background: var(--green-dark); }
+.profile-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 16px; margin: 0 0 24px; }
+.profile-summary dt { color: var(--muted); font-size: 11px; margin-bottom: 5px; }
+.profile-summary dd { margin: 0; overflow-wrap: anywhere; font-weight: 500; }
+
+.report-card { background: white; border: 1px solid var(--border); border-radius: 17px; padding: clamp(14px, 3vw, 28px); margin-bottom: 40px; }
+.report-card h2 { margin-bottom: 16px; }
+.report-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 10px; }
+.report-filters label { min-width: min(100%, 152px); }
+.report-filters select { display: block; width: 100%; min-height: 45px; margin-top: 8px; padding: 8px 12px; color: var(--ink); background: white; border: 1px solid var(--border); border-radius: 8px; }
+.report-filters button { margin: 0; }
+.report-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 12px; margin: 20px 0 10px; }
+.report-totals div { border-radius: 10px; background: var(--pale); padding: 13px 16px; }
+.report-totals dt { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.report-totals dd { color: var(--green); margin: 0; font-size: 24px; font-weight: 600; overflow-wrap: anywhere; }
+.report-table-wrap { overflow-x: auto; margin-top: 24px; }
+.report-table { width: 100%; border-collapse: collapse; font-size: 12px; text-align: left; }
+.report-table th, .report-table td { border-bottom: 1px solid var(--border); padding: 12px; vertical-align: top; min-width: 85px; }
+.report-table thead th { background: var(--pale); color: var(--green); white-space: nowrap; }
+.report-table tbody th { min-width: 135px; max-width: 265px; overflow-wrap: anywhere; }
+.report-table td:nth-child(3) { min-width: 170px; }
+.report-table th span, .report-table td span { display: block; margin-top: 5px; color: var(--muted); font-weight: 400; }
+.report-empty { padding: 18px 0 4px; color: var(--muted); }
+.report-pagination { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; margin-top: 20px; font-size: 12px; }

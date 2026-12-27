@@ -222,8 +222,15 @@ test('settings enforce ranges and quantities, compute prices and duplicate copie
 test('mobile screens fit, scanning has code fallback and the shop QR points to its customer flow', async ({ browser }) => {
   const peers = await openCounter(browser);
   try {
-    const png = await peers.operator.locator('.qr-code').screenshot();
-    const { data, info } = await sharp(png).greyscale().raw().toBuffer({ resolveWithObject: true });
+    const qr = await peers.operator.locator('.qr-code svg').evaluate(svg => {
+      const copy = svg.cloneNode(true) as SVGSVGElement;
+      const size = copy.viewBox.baseVal.width * 8;
+      copy.setAttribute('width', String(size));
+      copy.setAttribute('height', String(size));
+      return new XMLSerializer().serializeToString(copy);
+    });
+    const { data, info } = await sharp(Buffer.from(qr)).flatten({ background: '#ffffff' })
+      .toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
     const bitmap = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(new Uint8ClampedArray(data), info.width, info.height)));
     const reader = new MultiFormatReader(); reader.setHints(new Map([[DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.QR_CODE]]]));
     expect(reader.decodeWithState(bitmap).getText()).toBe(`${new URL(peers.operator.url()).origin}/#shop=${peers.code}`);
@@ -447,7 +454,7 @@ test('two customers transfer separate documents to the same shop', async ({ brow
     const [firstJob, secondJob] = await Promise.all([upload(peers.customer, peers.png, true), upload(second, secondPng, true)]);
     for (const [job, expected] of [[firstJob, peers.png], [secondJob, secondPng]] as const) {
       await peers.operator.locator('.queue-item').filter({ hasText: job.code }).click();
-      await expect(peers.operator.locator('.detail-title h2')).toHaveText(job.code);
+      await expect(peers.operator.locator('.detail-title h2')).toHaveText(`Serial number ${job.code}`);
       const downloadEvent = peers.operator.waitForEvent('download');
       await peers.operator.getByRole('button', { name: 'Edit file · download' }).click();
       expect(await readFile((await (await downloadEvent).path())!)).toEqual(expected);
@@ -498,6 +505,7 @@ test('office invitation grants print access and the admin controls approval', as
     await expect(peers.customer.locator('#printer-setup')).toHaveCount(0);
     await peers.customer.getByRole('button', { name: 'Accept office invitation' }).click();
     await upload(peers.customer, peers.png);
+    await peers.operator.getByRole('button', { name: 'Print queue', exact: true }).click();
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
     await expect.poll(() => peers.prints.length).toBe(1);
     await peers.finishPrint();
@@ -583,5 +591,46 @@ test('back returns to upload and a pending request can be replaced', async ({ br
     const second = await upload(peers.customer, peers.png);
     expect(second.id).not.toBe(first.id);
     await expect(peers.operator.getByRole('button', { name: 'Approve and print' })).toBeEnabled();
+  } finally { await peers.close(); }
+});
+
+test('shop owners can review and update their profile and filter completed print income', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await peers.operator.getByRole('button', { name: 'Shop profile', exact: true }).click();
+    const profile = peers.operator.locator('.profile-summary');
+    await expect(profile.getByText(peers.code, { exact: true })).toBeVisible();
+    await expect(profile.getByText('Shop Operator', { exact: true })).toBeVisible();
+    await profile.getByRole('button', { name: 'Edit profile' }).click();
+    await peers.operator.getByLabel('Operator name').fill('Updated Operator');
+    await peers.operator.getByLabel('B&W / page (৳)', { exact: true }).fill('4.50');
+    await peers.operator.getByRole('button', { name: 'Save profile' }).click();
+    await expect(profile.getByText('Updated Operator', { exact: true })).toBeVisible();
+    await expect(profile.getByText(peers.code, { exact: true })).toBeVisible();
+    await peers.operator.reload();
+    await peers.operator.getByRole('button', { name: 'Shop profile', exact: true }).click();
+    await expect(profile.getByText('Updated Operator', { exact: true })).toBeVisible();
+
+    await peers.operator.getByRole('button', { name: 'Print queue', exact: true }).click();
+    await peers.customer.reload();
+    const job = await upload(peers.customer, peers.png);
+    await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    await peers.finishPrint();
+
+    await peers.operator.getByRole('button', { name: 'Print reports', exact: true }).click();
+    const report = peers.operator.getByRole('region', { name: 'Print reports', exact: true });
+    await expect(report.getByRole('row', { name: new RegExp(job.code) })).toContainText('৳4.5');
+    await expect(report.locator('.report-totals dd')).toHaveText(['1', '1', '৳4.5']);
+    for (const period of ['week', 'year']) {
+      await report.getByLabel('Period').selectOption(period);
+      await expect(report.getByRole('row', { name: new RegExp(job.code) })).toBeVisible();
+    }
+    await report.getByLabel('Period').selectOption('custom');
+    await report.getByLabel('Start date').fill('2000-01-01');
+    await report.getByLabel('End date').fill('2000-01-02');
+    await report.getByRole('button', { name: 'Apply dates' }).click();
+    await expect(report.getByText('No completed prints in this period.')).toBeVisible();
+    await expect(report.locator('.report-totals dd')).toHaveText(['0', '0', '৳0']);
   } finally { await peers.close(); }
 });

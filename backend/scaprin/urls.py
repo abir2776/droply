@@ -2,7 +2,7 @@ from django.db import connection
 from django.http import JsonResponse
 from django.urls import path, re_path
 
-from . import accounts, queue
+from . import accounts, queue, reports
 from .http import api
 
 
@@ -25,6 +25,7 @@ urlpatterns = [
     path("api/print/profile", queue.profile),
     path("api/print/profile/settings", queue.counter_settings),
     path("api/print/profile/station", queue.start_station),
+    path("api/print/profile/reports", reports.print_report),
     path("api/print/station", queue.station_queue),
     re_path(r"^api/print/jobs/(?P<job_id>[a-f0-9]{32})/dispatch$", queue.dispatch_report),
     path("api/print/office/members", queue.members),
