@@ -15,19 +15,20 @@ The app accepts documents up to 20 MB, 100 source pages, 20 copies and 200 print
 
 ### Connect a Windows printer
 
-The printer guide opens on the first visit to **Shop dashboard** after signing in. Open **Printer setup** from the dashboard any time to see the checklist and download **Scaprin Print for Windows**. Download it on the shop laptop. Extract the ZIP and run **Scaprin Print.exe**. Choose an installed physical printer, select **Use this printer**, and copy the connection key. Paste it into **Connect printer** on scaprin.com. Allow access to apps on your device if Chrome or Edge asks. Keep the Windows app running. The app receives automatic jobs while the browser is minimized or on another tab. The laptop must stay awake. This is a one-time connection for that browser profile. The language selector at the top switches the web interface between English and Bangla and remembers the choice in that browser.
+The printer guide opens on the first visit to **Shop dashboard** after signing in. Open **Printer setup** from the dashboard any time to see the checklist and download **Scaprin Print for Windows**. Download and run **Scaprin Print Setup** on the shop laptop. The first run downloads the printing components over the internet and adds **Scaprin Print** to the Start menu. Choose an installed physical printer, select **Use this printer**, and copy the connection key. Paste it into **Connect printer** on scaprin.com. Allow access to apps on your device if Chrome or Edge asks. Keep the Windows app running. The app receives automatic jobs while the browser is minimized or on another tab. The laptop must stay awake. This is a one-time connection for that browser profile. The language selector at the top switches the web interface between English and Bangla and remembers the choice in that browser.
 
 **Approve and print** submits directly to the selected Windows queue. Enable **Automatic printing** to submit received requests without approval. Both actions use the same direct connection and suppress the browser preview, date, page title, URL and headers or footers. The Windows app accepts only requests from scaprin.com on the laptop’s loopback interface with its connection key. Rendered pages travel only within the shop computer and are released by the app after submission. The Windows spooler manages its own copy.
 
 Install the latest download to use background printing and automatic pickup updates. Scaprin tracks the matching Windows print job and marks it ready after a completion report. Some drivers report completion before the paper is ejected, and some do not provide confirmation. When confirmation is unavailable, the request shows a status message and the operator can check the Windows queue before retrying. For unattended printing, keep Scaprin Print running on the laptop. [Windows print job status](https://learn.microsoft.com/en-us/windows/win32/printdocs/job-info-2)
 
-The packaged app targets Windows x64. Its Electron runtime is bundled, so the shop laptop does not need a separate Electron or Node installation. To rebuild the archive, download the official [Electron 45.8.2 Windows x64 ZIP](https://github.com/electron/electron/releases/tag/v45.8.2) and run:
+The installer targets 64-bit Windows 10 or later. It downloads the versioned Electron package automatically. To rebuild both files, install NSIS, download the official [Electron 45.8.2 Windows x64 ZIP](https://github.com/electron/electron/releases/tag/v45.8.2) and run:
 
 ```sh
 python scripts/package-windows-printer.py path/to/electron-v45.8.2-win32-x64.zip
+python scripts/package-windows-installer.py public/downloads/scaprin-print-windows-x64.zip
 ```
 
-The packaging script checks the runtime’s pinned SHA-256 and writes the archive under `public/downloads/`. Build the production frontend image after that file is present.
+The first script checks the runtime’s pinned SHA-256. The second creates the setup EXE and a versioned runtime ZIP under `public/downloads/`. Deploy both files to scaprin.com with the frontend. Older EXEs use their original versioned ZIP. Bump the app version when changing its package.
 
 ### File retention and recovery
 

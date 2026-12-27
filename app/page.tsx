@@ -518,7 +518,7 @@ export default function Home() {
         {printer ? <div className="printer-connection"><p role="status">{t("Connected to")} <strong>{printer}</strong></p><button className="text-button" disabled={busy} onClick={() => { if (owned.autoPrint) counterSettings({ autoPrint: false }); disconnectPrinter(); }}>{t("Disconnect printer")}</button></div> : <>
           <p className="muted">{printerKey ? t("Scaprin Print is disconnected. Start the Windows app and select your printer.") : t("Connect a Windows printer to print directly from this dashboard.")}</p>
           <a className="secondary" href={printerDownload} download>{t("Download Scaprin Print for Windows")}</a>
-          <p className="fine-print">{t("Extract the ZIP, run Scaprin Print.exe and select your printer. Copy its connection key and allow device access if your browser asks.")}</p>
+          <p className="fine-print">{t("Run Scaprin Print Setup with an internet connection. When Scaprin Print opens, select your printer and copy its connection key. Allow device access if your browser asks.")}</p>
           <form className="printer-connection" onSubmit={event => {
             event.preventDefault();
             void perform(async () => { await connectPrinter(connectionKey); setConnectionKey(''); });

@@ -4,11 +4,11 @@ import { Download, Printer, X } from 'lucide-react';
 import type { Ref } from 'react';
 import { useLanguage } from '../lib/language';
 
-export const printerDownload = '/downloads/scaprin-print-windows-x64.zip';
+export const printerDownload = '/downloads/scaprin-print-setup-x64.exe';
 
 const steps = [
   ['Install the printer in Windows', 'Connect your printer and make sure it appears in Windows under Settings → Bluetooth & devices → Printers & scanners.'],
-  ['Download and open Scaprin Print', 'Extract the ZIP and run Scaprin Print.exe on the computer connected to the printer.'],
+  ['Install Scaprin Print', 'Run Scaprin Print Setup on the computer connected to the printer. The installer downloads what it needs and opens Scaprin Print.'],
   ['Choose a physical printer and copy the key', 'In Scaprin Print, choose the connected printer, select “Use this printer,” then select “Copy connection key.”'],
   ['Connect the dashboard', 'Log in, open Shop dashboard, and create a counter if needed. Under Shop printer, paste the key and select Connect printer. Allow device access if the browser asks.'],
 ] as const;

@@ -523,7 +523,7 @@ test('printer setup is exclusive to shop operators and opens on the first visit 
   await page.getByRole('tab', { name: 'Shop dashboard', exact: true }).click();
   await setup.click();
   await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' }))
-    .toHaveAttribute('href', '/downloads/scaprin-print-windows-x64.zip');
+    .toHaveAttribute('href', '/downloads/scaprin-print-setup-x64.exe');
   await guide.getByRole('button', { name: 'Close printer setup', exact: true }).first().click();
   const email = `guide-${randomBytes(7).toString('hex')}@example.com`;
   await register(page, email);

@@ -17,4 +17,5 @@ __pycache__/
 
 # Built from the pinned official runtime before deployment.
 /public/downloads/*.zip
+/public/downloads/*.exe
 /public/downloads/*.partial
