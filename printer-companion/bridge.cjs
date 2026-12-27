@@ -12,7 +12,9 @@ function matchesKey(supplied, expected) {
 }
 
 function validateJob(job) {
-  return job && typeof job.id === 'string' && /^[a-f0-9]{32}(?:-[a-f0-9]{16})?$/.test(job.id) &&
+  return job && typeof job.id === 'string' && /^[a-f0-9]{32}$/.test(job.id) &&
+    typeof job.requestId === 'string' && /^[a-f0-9]{32}$/.test(job.requestId) &&
+    typeof job.ticket === 'string' && /^[a-f0-9]{64}$/.test(job.ticket) &&
     paperSizes.includes(job.paper) && ['single', 'double'].includes(job.sides) &&
     ['bw', 'colour'].includes(job.colour) && typeof job.html === 'string' &&
     job.html.startsWith('<!doctype html>') && job.html.length > 15 &&
@@ -21,12 +23,12 @@ function validateJob(job) {
       typeof image.data === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data));
 }
 
-async function readJob(request) {
+async function readJob(request, limit) {
   const chunks = [];
   let length = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > maxBytes) {
+    if (length > limit) {
       const error = new Error('These rendered pages are too large. Print a smaller page range.');
       error.status = 413;
       throw error;
@@ -40,8 +42,7 @@ async function readJob(request) {
   }
 }
 
-function createBridge({ getKey, getPrinter, print }) {
-  const accepted = new Map();
+function createBridge({ getKey, getPrinter, print, startStation }) {
   let processing = false;
   return createServer(async (request, response) => {
     const send = (status, data) => {
@@ -49,7 +50,7 @@ function createBridge({ getKey, getPrinter, print }) {
       response.end(JSON.stringify(data));
     };
     if (request.headers.host !== `127.0.0.1:${port}` || request.headers.origin !== origin ||
-      !['/status', '/print'].includes(request.url)) {
+      !['/status', '/print', '/station'].includes(request.url)) {
       request.resume();
       return send(403, { error: 'This connection is only available to Scaprin.' });
     }
@@ -71,13 +72,14 @@ function createBridge({ getKey, getPrinter, print }) {
     }
     if (request.method === 'GET' && request.url === '/status') {
       const printer = await getPrinter().catch(() => null);
-      return send(200, { printer });
+      return send(200, { printer, version: 2 });
     }
-    if (request.method !== 'POST' || request.url !== '/print' || request.headers['content-type'] !== 'application/json') {
+    if (request.method !== 'POST' || request.headers['content-type'] !== 'application/json') {
       request.resume();
       return send(405, { error: 'This print request is unavailable.' });
     }
-    if (Number(request.headers['content-length']) > maxBytes) {
+    const limit = request.url === '/station' ? 4096 : maxBytes;
+    if (Number(request.headers['content-length']) > limit) {
       request.resume();
       return send(413, { error: 'These rendered pages are too large. Print a smaller page range.' });
     }
@@ -87,18 +89,17 @@ function createBridge({ getKey, getPrinter, print }) {
     }
     processing = true;
     try {
-      const job = await readJob(request);
-      if (!validateJob(job)) return send(400, { error: 'Invalid print request.' });
+      const job = await readJob(request, limit);
       if (!matchesKey(key, getKey())) return send(401, { error: 'Connect again using the current connection key.' });
-      for (const [id, saved] of accepted) {
-        if (saved.until <= Date.now()) accepted.delete(id);
+      if (request.url === '/station') {
+        if (!job || typeof job.key !== 'string' || !/^[a-f0-9]{64}$/.test(job.key) || !startStation) {
+          return send(400, { error: 'Invalid automatic printing connection.' });
+        }
+        const printer = await startStation(job.key);
+        return send(200, { printer });
       }
-      if (accepted.has(job.id)) return send(200, { printer: accepted.get(job.id).printer });
-      const printer = await getPrinter();
-      if (!printer) return send(409, { error: 'Choose an available physical printer in Scaprin Print.' });
-      await print(job, printer);
-      if (accepted.size >= 500) accepted.delete(accepted.keys().next().value);
-      accepted.set(job.id, { printer, until: Date.now() + 3_600_000 });
+      if (!validateJob(job)) return send(400, { error: 'Invalid print request.' });
+      const printer = await print(job);
       send(200, { printer });
     } catch (error) {
       if (!response.destroyed) send(error.status || 502, { error: error.message || 'Windows could not queue this document.' });
@@ -109,4 +110,4 @@ function createBridge({ getKey, getPrinter, print }) {
   });
 }
 
-module.exports = { createBridge, origin, port };
+module.exports = { createBridge, validateJob, origin, port };

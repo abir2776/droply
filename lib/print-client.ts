@@ -3,7 +3,8 @@ export type Shop = { code: string; name: string; bw: number; colour: number; ope
 export type Profile = Shop & { operator: string; phone: string; autoPrint: boolean };
 export type ProfileState = { counter: Profile | null; offices: Shop[] };
 export type PrintSettings = { colour: 'bw' | 'colour'; sides: 'single' | 'double'; range: string; copies: number };
-export type Job = { id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; paper: string; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; token?: string };
+export type Dispatch = { id: string; token: string };
+export type Job = { dispatchState?: 'queued' | 'finished' | 'failed' | 'unconfirmed' | ''; dispatch?: Dispatch; canRetryPrint?: boolean; id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; paper: string; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; token?: string };
 export const labels: Record<Job['status'], string> = { draft: 'Choose print settings', pending: 'Needs approval', printing: 'Printing', ready: 'Ready to collect', rejected: 'Rejected', cancelled: 'Cancelled', expired: 'Expired' };
 export const money = (value: number, language: 'en' | 'bn' = 'en') => `৳${value.toLocaleString(language === 'bn' ? 'bn-BD' : 'en-BD', { maximumFractionDigits: 2 })}`;
 

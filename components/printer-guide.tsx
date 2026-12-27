@@ -33,7 +33,7 @@ export function PrinterGuide({ first, onClose, busy, sectionRef }: {
     <ol className="printer-guide-steps">
       {steps.map(([title, description]) => <li key={title}><strong>{t(title)}</strong><p>{t(description)}</p></li>)}
     </ol>
-    <p>{t('Keep Scaprin Print and the dashboard open. Select Approve and print for individual requests or enable Automatic printing.')}</p>
+    <p>{t('Keep Scaprin Print running. Approve requests in the dashboard or enable Automatic printing to keep printing when the browser is minimized.')}</p>
     <p className="fine-print">{t('Customers can scan a shop QR and send files from their browser.')}</p>
     <div className="printer-guide-actions">
       <a className="primary" href={printerDownload} download><Download size={16} />{t('Download Scaprin Print for Windows')}</a>

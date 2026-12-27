@@ -7,29 +7,34 @@ const address = 'http://127.0.0.1:43182';
 const savedKey = 'scaprin-printer-key';
 export const printerKeyPattern = /^[a-f0-9]{64}$/;
 
-async function printerRequest(path: string, key: string, signal: AbortSignal, print?: PrintOutput) {
+async function printerRequest(path: string, key: string, signal: AbortSignal, data?: PrintOutput | { key: string }) {
   let response: Response;
   try {
     response = await fetch(address + path, {
-      method: print ? 'POST' : 'GET',
-      headers: { 'X-Scaprin-Key': key, ...(print ? { 'Content-Type': 'application/json' } : {}) },
+      method: data ? 'POST' : 'GET',
+      headers: { 'X-Scaprin-Key': key, ...(data ? { 'Content-Type': 'application/json' } : {}) },
       credentials: 'omit',
       cache: 'no-store',
       signal,
-      body: print ? JSON.stringify(print) : undefined,
+      body: data ? JSON.stringify(data) : undefined,
     });
   } catch {
-    if (print) throw new Error('The printer stopped responding. Check the Windows print queue before choosing Print again.');
+    if (path === '/print') throw new Error('The printer stopped responding. Check the Windows print queue before choosing Print again.');
     throw new Error('Open Scaprin Print and allow this site to access apps on your device, then try again.');
   }
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Scaprin Print could not complete this request.');
-  if (!data.printer) throw new Error('Choose a physical printer in Scaprin Print.');
-  return data.printer as string;
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Scaprin Print could not complete this request.');
+  if (path === '/status' && result.version !== 2) throw new Error('Update Scaprin Print to use printer completion and background printing.');
+  if (!result.printer) throw new Error('Choose a physical printer in Scaprin Print.');
+  return result.printer as string;
 }
 
 export function sendToPrinter(key: string, output: PrintOutput, signal: AbortSignal) {
   return printerRequest('/print', key, AbortSignal.any([signal, AbortSignal.timeout(90_000)]), output);
+}
+
+export function connectStation(key: string, stationKey: string) {
+  return printerRequest('/station', key, AbortSignal.timeout(15000), { key: stationKey });
 }
 
 export function usePrinterConnection(active: boolean) {

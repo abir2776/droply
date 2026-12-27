@@ -9,7 +9,7 @@ import { printFileError } from './print-limits.mjs';
 type Peer = { attempt: number; pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
 const connectionError = 'Could not connect to the shop over the Internet. Keep both tabs open, check both devices are online, and retry.';
-export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[], accountEmail?: string | null) {
+export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[], accountEmail?: string | null, receiverToken?: string) {
   const latest = useRef({ owned, job, file, jobs }); latest.current = { owned, job, file, jobs };
   const peers = useRef(new Map<string, Peer>());
   const sync = useRef<() => void>(() => {});
@@ -23,7 +23,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
     const current = (id: string) => {
       const { owned, job, jobs } = latest.current;
       if (job?.id === id) return { item: job, secret: job.token!, receiver: false };
-      if (owned) { const item = jobs.find(item => item.id === id); if (item) return { item, secret: undefined, receiver: true }; }
+      if (owned) { const item = jobs.find(item => item.id === id); if (item) return { item, secret: receiverToken, receiver: true }; }
     };
     const clear = (id: string) => {
       const peer = peers.current.get(id);
@@ -60,7 +60,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
       joined.delete(id);
       syncJobs();
     };
-    const resync = setInterval(syncJobs, 2000);
+    const resync = setInterval(syncJobs, receiverToken ? 750 : 1500);
     s.on('connect', () => { joined.clear(); syncJobs(); });
     s.on('connect_error', () => { for (const id of joined.keys()) setState(id, 'Cannot reach the connection server. Check your connection.'); });
     s.on('disconnect', () => { for (const id of joined.keys()) fail(id, 'Connection lost. Reconnecting…'); joined.clear(); });
@@ -168,7 +168,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
       }).catch(() => { if (peers.current.get(message.id) === peer) fail(message.id, 'Could not negotiate the connection. Retry the transfer.'); });
     });
     return () => { clearInterval(resync); s.removeAllListeners(); s.disconnect(); for (const id of peers.current.keys()) clear(id); joined.clear(); forgetAllDocuments(); };
-  }, [accountEmail]);
+  }, [accountEmail, receiverToken]);
   const key = `${owned?.code || ''}:${job?.id || ''}:${job?.status || ''}:${jobs.map(item => `${item.id}:${item.status}`).join(',')}`;
   useEffect(() => { sync.current(); }, [key]);
   return { states, retry: (id: string) => retry.current(id) };

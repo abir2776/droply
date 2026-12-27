@@ -73,3 +73,6 @@ html[lang="bn"] .intro h1 { line-height: 1.16; }
   .printer-guide-steps { grid-template-columns: 1fr; }
   .printer-guide-heading .small-icon { display: none; }
 }
+
+.customer-file-actions { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.customer-file-actions button { display: inline-flex; gap: 4px; align-items: center; }

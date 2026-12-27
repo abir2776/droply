@@ -3,15 +3,29 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import test from 'node:test';
 import bridge from '../printer-companion/bridge.cjs';
+import dispatcher from '../printer-companion/dispatch.cjs';
 
 test('native bridge authenticates the Scaprin site, requires a printer and queues each dispatch once', async () => {
   const key = 'ab'.repeat(32);
   const queued = [];
   let printer = null;
+  let finish;
+  const printed = new Promise(resolve => { finish = resolve; });
+  const reports = [];
+  const dispatch = dispatcher.createDispatcher({
+    getPrinter: async () => printer,
+    spool: async (job, destination, document, monitoring) => {
+      assert.equal(await monitoring, true);
+      assert.equal(document, `Scaprin ${job.id}`);
+      queued.push({ job, destination });
+    },
+    monitor: () => ({ started: Promise.resolve(true), finished: printed, close() {} }),
+    sendStatus: async (_job, state) => { reports.push(state); },
+  });
   const server = bridge.createBridge({
     getKey: () => key,
     getPrinter: async () => printer,
-    print: async (job, destination) => { queued.push({ job, destination }); },
+    print: dispatch,
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -46,18 +60,23 @@ test('native bridge authenticates the Scaprin site, requires a printer and queue
     const preflight = await call('/print', { method: 'OPTIONS', token: '' });
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers['access-control-allow-origin'], bridge.origin);
-    assert.deepEqual((await call('/status')).body, { printer: null });
+    assert.deepEqual((await call('/status')).body, { printer: null, version: 2 });
     const job = {
-      id: 'a'.repeat(32), paper: 'A4', sides: 'double', colour: 'colour',
+      id: 'a'.repeat(32), requestId: 'b'.repeat(32), ticket: 'c'.repeat(64), paper: 'A4', sides: 'double', colour: 'colour',
       html: '<!doctype html><title>Scaprin print</title><img src="images/0">',
       images: [{ mime: 'image/png', data: 'aGVsbG8=' }],
     };
-    assert.equal((await call('/print', { job })).status, 409);
+    assert.equal((await call('/print', { job })).status, 502);
     printer = 'Test physical printer';
     assert.equal((await call('/print', { job: { ...job, paper: 'invalid' } })).status, 400);
-    assert.equal((await call('/print', { job })).status, 200);
-    assert.equal((await call('/print', { job })).status, 200);
-    assert.deepEqual(queued, [{ job, destination: printer }]);
+    const retry = { ...job, id: 'd'.repeat(32) };
+    assert.equal((await call('/print', { job: retry })).status, 200);
+    assert.equal((await call('/print', { job: retry })).status, 200);
+    assert.deepEqual(queued, [{ job: retry, destination: printer }]);
+    assert.deepEqual(reports, ['failed', 'queued']);
+    finish('finished');
+    await printed;
+    assert.deepEqual(reports, ['failed', 'queued', 'finished']);
   } finally {
     server.close();
     await once(server, 'close');

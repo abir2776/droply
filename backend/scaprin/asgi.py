@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from .http import ApiError
 from .models import Job
-from .queue import ACTIVE, JOB_ID, job_role, purge_expired
+from .queue import ACTIVE, JOB_ID, automatic, job_role, purge_expired
 
 logger = logging.getLogger(__name__)
 sio = socketio.AsyncServer(
@@ -48,7 +48,10 @@ def authorize(session_key, job_id, secret):
             raise ApiError(410, "Print request closed or expired.")
         request = HttpRequest()
         request.session = SessionStore(session_key=session_key)
-        return job_role(job, get_user(request), secret)
+        role = job_role(job, get_user(request), secret)
+        if role == "shop" and automatic(job.counter):
+            raise ApiError(409, "Automatic printing is receiving this file.")
+        return "shop" if role == "station" else role
     finally:
         close_old_connections()
 
@@ -131,7 +134,21 @@ async def join(sid, data):
         return {"error": "This tab is already connected to this print request."}
     pair = pairs.setdefault(job_id, {})
     if role in pair:
-        return {"ok": True} if pair[role] == sid else {"error": "This request is already connected in another tab."}
+        previous = pair[role]
+        if previous == sid:
+            return {"ok": True}
+        previous_connection = connections.get(previous)
+        if previous_connection and job_id in previous_connection[1]:
+            previous_key, previous_jobs, _ = previous_connection
+            try:
+                await sync_to_async(authorize)(previous_key, job_id, previous_jobs[job_id][1])
+            except ApiError:
+                await leave(previous, job_id)
+            else:
+                return {"error": "This request is already connected in another tab."}
+        pair = pairs.setdefault(job_id, {})
+        if sid not in connections or role in pair:
+            return {"error": "This request is already connected in another tab."}
     pair[role] = sid
     jobs[job_id] = (role, secret)
     if "shop" in pair and "customer" in pair:

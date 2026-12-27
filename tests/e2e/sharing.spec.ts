@@ -26,6 +26,19 @@ async function openCounter(browser: Browser, office = false, pair = true) {
   const operatorContext = await browser.newContext();
   const customerContext = await browser.newContext();
   const prints: PrintOutput[] = [];
+  const stations: Awaited<ReturnType<Browser['newContext']>>[] = [];
+  async function reportPrint(output: PrintOutput, state: 'queued' | 'finished') {
+    const response = await operatorContext.request.post(`/api/print/jobs/${output.requestId}/dispatch`, {
+      headers: { Authorization: `Bearer ${output.ticket}` },
+      data: { state },
+    });
+    expect(response.ok()).toBe(true);
+  }
+  async function recordPrint(output: PrintOutput) {
+    await reportPrint(output, 'queued');
+    prints.push(output);
+    return 'Test physical printer';
+  }
   await operatorContext.addInitScript(() => {
     window.print = () => {
       document.documentElement.dataset.browserPrint = 'attempted';
@@ -35,7 +48,7 @@ async function openCounter(browser: Browser, office = false, pair = true) {
   await operatorContext.route('http://127.0.0.1:43182/**', async route => {
     const request = route.request();
     const headers = {
-      'access-control-allow-origin': 'http://127.0.0.1:3200',
+      'access-control-allow-origin': new URL(request.frame().url()).origin,
       'access-control-allow-headers': 'content-type, x-scaprin-key',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
     };
@@ -44,8 +57,16 @@ async function openCounter(browser: Browser, office = false, pair = true) {
       return;
     }
     expect(request.headers()['x-scaprin-key']).toBe(bridgeKey);
-    if (request.method() === 'POST') prints.push(request.postDataJSON());
-    await route.fulfill({ headers, json: { printer: 'Test physical printer' } });
+    if (request.method() === 'POST' && request.url().endsWith('/station')) {
+      const session = await browser.newContext();
+      stations.push(session);
+      await session.exposeBinding('recordPrint', (_source, output: PrintOutput) => recordPrint(output));
+      await session.addInitScript(token => {
+        window.scaprinStation = { key: async () => token, print: (window as unknown as { recordPrint: typeof recordPrint }).recordPrint };
+      }, request.postDataJSON().key as string);
+      await (await session.newPage()).goto('/station');
+    } else if (request.method() === 'POST') await recordPrint(request.postDataJSON());
+    await route.fulfill({ headers, json: { printer: 'Test physical printer', version: 2 } });
   });
   const operator = await operatorContext.newPage(), customer = await customerContext.newPage();
   await operator.goto('/');
@@ -61,7 +82,11 @@ async function openCounter(browser: Browser, office = false, pair = true) {
   await customer.goto(`/#shop=${code}`);
   if (!office) await expect(customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
   const png = await sharp({ create: { width: 400, height: 550, channels: 3, background: '#ffffff' } }).composite([{ input: Buffer.from('<svg width="400" height="550"><text x="35" y="75" font-size="24" fill="#315e45">Campus assignment</text><text x="35" y="110" font-size="13">A document sent with permission.</text></svg>') }]).png().toBuffer();
-  return { operator, customer, code, png, prints, close: async () => { await operatorContext.close(); await customerContext.close(); } };
+  return {
+    operator, operatorContext, customer, code, png, prints,
+    finishPrint: () => reportPrint(prints.at(-1)!, 'finished'),
+    close: async () => { await Promise.all([operatorContext.close(), customerContext.close(), ...stations.map(station => station.close())]); },
+  };
 }
 async function upload(customer: Page, png: Buffer, allowEdit = false) {
   await customer.getByLabel('Choose print file').setInputFiles({ name: 'Assignment.png', mimeType: 'image/png', buffer: png });
@@ -107,7 +132,14 @@ test('customer sends a print-only file, operator approves and prints, completion
     expect(Buffer.from(peers.prints[0].images[0].data, 'base64')).toEqual(peers.png);
     await expect(peers.operator.locator('html')).not.toHaveAttribute('data-browser-print');
     await expect(peers.customer.getByRole('heading', { name: 'Printing', exact: true })).toBeVisible();
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    const nextUpload = peers.customer.getByRole('link', { name: 'Upload another file' });
+    const tab = peers.customer.context().waitForEvent('page');
+    await nextUpload.click();
+    const replacement = await tab;
+    await expect(replacement.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
+    await replacement.close();
+    await expect(peers.customer.getByRole('heading', { name: 'Printing', exact: true })).toBeVisible();
+    await peers.finishPrint();
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect', exact: true })).toBeVisible();
     await expect(peers.operator.locator('.print-sheet')).toHaveCount(0);
     await peers.customer.getByRole('button', { name: 'Print another file' }).click();
@@ -116,7 +148,7 @@ test('customer sends a print-only file, operator approves and prints, completion
     expect(next.id).not.toBe(job.id);
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
     await expect.poll(() => peers.prints.length).toBe(2);
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await peers.finishPrint();
     await peers.customer.getByRole('button', { name: 'Back to home' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Meet your print shop.' })).toBeVisible();
     await peers.customer.reload();
@@ -172,7 +204,7 @@ test('settings enforce ranges and quantities, compute prices and duplicate copie
     expect(images).toHaveLength(1);
     expect(sides).toBe('double');
     expect(colour).toBe('colour');
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await peers.finishPrint();
   } finally { await peers.close(); }
 });
 
@@ -183,7 +215,7 @@ test('mobile screens fit, scanning has code fallback and the shop QR points to i
     const { data, info } = await sharp(png).greyscale().raw().toBuffer({ resolveWithObject: true });
     const bitmap = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(new Uint8ClampedArray(data), info.width, info.height)));
     const reader = new MultiFormatReader(); reader.setHints(new Map([[DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.QR_CODE]]]));
-    expect(reader.decodeWithState(bitmap).getText()).toBe(`http://127.0.0.1:3200/#shop=${peers.code}`);
+    expect(reader.decodeWithState(bitmap).getText()).toBe(`${new URL(peers.operator.url()).origin}/#shop=${peers.code}`);
     await peers.customer.setViewportSize({ width: 390, height: 844 });
     expect(await peers.customer.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await peers.customer.screenshot({ path: 'test-results/droply-print-customer-mobile.png', fullPage: true });
@@ -273,7 +305,7 @@ for (const format of ['pdf', 'docx']) test(`${format} page counts and previews r
     await expect.poll(() => peers.prints.length).toBe(1);
     expect(peers.prints[0].html.match(/class="print-sheet/g)).toHaveLength(format === 'pdf' ? 2 : 1);
     if (format === 'docx') expect(peers.prints[0].html).toContain('Private document text');
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await peers.finishPrint();
   } finally { await peers.close(); }
 });
 
@@ -413,11 +445,13 @@ test('two customers transfer separate documents to the same shop', async ({ brow
 });
 
 
-test('automatic printing dispatches an eligible job once and a closed counter keeps its QR', async ({ browser }) => {
+test('background printing works with a frozen shop tab and a closed counter keeps its QR', async ({ browser }) => {
   const peers = await openCounter(browser);
   try {
     await peers.operator.getByLabel('Automatic printing').click();
     await expect(peers.operator.getByLabel('Automatic printing')).toBeChecked();
+    const devTools = await peers.operatorContext.newCDPSession(peers.operator);
+    await devTools.send('Page.setWebLifecycleState', { state: 'frozen' });
     await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'auto.png', mimeType: 'image/png', buffer: peers.png });
     await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
     await peers.customer.getByRole('button', { name: 'Double sided', exact: true }).click();
@@ -425,9 +459,10 @@ test('automatic printing dispatches an eligible job once and a closed counter ke
     await expect.poll(() => peers.prints.length).toBe(1);
     expect(peers.prints[0].sides).toBe('double');
     await expect(peers.customer.getByRole('heading', { name: 'Printing', exact: true })).toBeVisible();
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await peers.finishPrint();
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect' })).toBeVisible();
     await expect.poll(() => peers.prints.length).toBe(1);
+    await devTools.send('Page.setWebLifecycleState', { state: 'active' });
     await peers.operator.getByRole('button', { name: 'Close counter' }).click();
     await peers.operator.reload();
     await expect(peers.operator.locator('.shop-code')).toHaveText(peers.code);
@@ -452,7 +487,7 @@ test('office invitation grants print access and the admin controls approval', as
     await upload(peers.customer, peers.png);
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
     await expect.poll(() => peers.prints.length).toBe(1);
-    await peers.operator.getByRole('button', { name: 'Mark printed & ready' }).click();
+    await peers.finishPrint();
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect' })).toBeVisible();
   } finally { await peers.close(); }
 });
@@ -506,5 +541,23 @@ test('Bangla customers can use Bengali page numbers and operators see localized 
     await peers.operator.getByRole('button', { name: 'অনুমোদন করে প্রিন্ট করুন', exact: true }).click();
     await expect.poll(() => peers.prints.length).toBe(1);
     await expect(peers.operator.getByText(/অনুরোধটি Test physical printer-এর তালিকায় গেছে/)).toBeVisible();
+  } finally { await peers.close(); }
+});
+
+
+test('back returns to upload and a pending request can be replaced', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'first.png', mimeType: 'image/png', buffer: peers.png });
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await peers.customer.getByRole('button', { name: 'Back to upload', exact: true }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
+    await expect(peers.customer.getByText('first.png', { exact: true })).toBeVisible();
+    const first = await upload(peers.customer, peers.png);
+    await peers.customer.getByRole('button', { name: 'Change file', exact: true }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
+    const second = await upload(peers.customer, peers.png);
+    expect(second.id).not.toBe(first.id);
+    await expect(peers.operator.getByRole('button', { name: 'Approve and print' })).toBeEnabled();
   } finally { await peers.close(); }
 });

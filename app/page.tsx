@@ -10,7 +10,7 @@ import { usePrintTransfer } from '../lib/use-print-transfer';
 import { QrScanner } from '../components/qr-scanner';
 import { AccountForm, GoogleLink, OfficeMembers, ProfileForm } from '../components/shop-account';
 import { preparePrintOutput } from '../lib/print-output';
-import { sendToPrinter, usePrinterConnection } from '../lib/printer-connection';
+import { connectStation, sendToPrinter, usePrinterConnection } from '../lib/printer-connection';
 import { PrinterGuide, printerDownload } from '../components/printer-guide';
 import { asciiDigits, LanguageSelect, useLanguage } from '../lib/language';
 import { brandIcon, brandName } from '../lib/brand.mjs';
@@ -53,8 +53,8 @@ export default function Home() {
   const printing = useRef<AbortController | null>(null);
   const [connectionKey, setConnectionKey] = useState('');
   const { key: printerKey, printer, connect: connectPrinter, disconnect: disconnectPrinter } = usePrinterConnection(role === 'shop' && !!owned);
-  const autoAttempts = useRef(new Set<string>());
   const [job, setJob] = useState<Job | null>(null), [jobs, setJobs] = useState<Job[]>([]), [selected, setSelected] = useState('');
+  const previousQueueSelection = useRef<Job | undefined>(undefined);
   const [file, setFile] = useState<File | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [uploadPhase, setUploadPhase] = useState<'checking' | 'opening' | null>(null);
   const [colour, setColour] = useState<'bw' | 'colour'>('bw'), [sides, setSides] = useState<'single' | 'double'>('single'), [range, setRange] = useState('all'), [copies, setCopies] = useState(1), [allowEdit, setAllowEdit] = useState(false);
@@ -64,9 +64,10 @@ export default function Home() {
   const translateNow = useRef(t);
   translateNow.current = t;
   const draftAttempt = useRef<DraftAttempt | null>(null);
-  const transfer = usePrintTransfer(role === 'shop' && owned?.open ? owned : null, role === 'customer' ? job : null, file, role === 'shop' ? jobs : [], identity?.email ?? null);
+  const transfer = usePrintTransfer(role === 'shop' && owned?.open && !owned.autoPrint ? owned : null, role === 'customer' ? job : null, file, role === 'shop' ? jobs : [], identity?.email ?? null);
   const visibleJobs = jobs.filter(item => item.status !== 'draft');
-  const picked = visibleJobs.find(j => j.id === selected) || visibleJobs.find(j => j.status === 'pending') || visibleJobs.find(j => j.status === 'printing') || visibleJobs.at(-1);
+  const queueSelection = visibleJobs.find(j => j.id === selected);
+  const picked = queueSelection || visibleJobs.find(j => j.status === 'pending') || visibleJobs.find(j => j.status === 'printing') || visibleJobs.at(-1);
   const pending = jobs.filter(j => j.status === 'pending').length;
   function applyProfile(profile: ProfileState) {
     setOwned(profile.counter);
@@ -144,17 +145,17 @@ export default function Home() {
       try {
         const list = await api<Job[]>(`shops/${owned.code}/jobs`);
         if (stopped) return;
-        if (revision !== queueRevision.current) { timer = setTimeout(poll, 2000); return; }
+        if (revision !== queueRevision.current) { timer = setTimeout(poll, 850); return; }
         for (const item of list) if (item.status === 'pending' && !seen.current.has(item.id)) {
-          setNotice(`New request ${item.code} is waiting for your approval`);
+          setNotice(owned.autoPrint ? `New request ${item.code} is waiting for automatic printing` : `New request ${item.code} is waiting for your approval`);
           if ('Notification' in window && Notification.permission === 'granted') new Notification(translateNow.current('{brand} · New print request', { brand: brandName }), { body: `${item.code} · ${item.name}` });
         }
         seen.current = new Set(list.filter(j => j.status === 'pending').map(j => j.id)); setJobs(list);
       } catch (e) { if (!stopped) { setError((e as Error).message); if ((e as Error & { status?: number }).status === 401) { setOwned(null); setJobs([]); void account().then(setIdentity).catch(() => {}); } } }
-      if (!stopped) timer = setTimeout(poll, 2000);
+      if (!stopped) timer = setTimeout(poll, 850);
     };
     void poll(); return () => { stopped = true; clearTimeout(timer); };
-  }, [owned?.code, owned?.open, role]);
+  }, [owned?.code, owned?.open, owned?.autoPrint, role]);
   useEffect(() => {
     if (!job || !active(job)) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
@@ -162,11 +163,18 @@ export default function Home() {
       const revision = jobRevision.current;
       try { const next = await api<Job>(`jobs/${job.id}`, job.token); if (!stopped && revision === jobRevision.current) setJob(old => old?.id === next.id ? { ...next, token: old.token } : old); }
       catch (e) { if (!stopped) { setError((e as Error).message); if ([403, 404, 410].includes((e as Error & { status?: number }).status || 0)) setJob(old => old?.id === job.id ? { ...old, status: 'expired' } : old); } }
-      if (!stopped) timer = setTimeout(poll, 2000);
+      if (!stopped) timer = setTimeout(poll, 850);
     };
-    timer = setTimeout(poll, 1500); return () => { stopped = true; clearTimeout(timer); };
+    timer = setTimeout(poll, 650); return () => { stopped = true; clearTimeout(timer); };
   }, [job?.id, job?.token, job?.status]);
   useEffect(() => { if (job && !active(job)) setFile(null); }, [job?.status]);
+  useEffect(() => {
+    const previous = previousQueueSelection.current;
+    previousQueueSelection.current = queueSelection;
+    if (previous && queueSelection && previous.id === queueSelection.id && active(previous) && !active(queueSelection)) {
+      setSelected(id => id === queueSelection.id ? '' : id);
+    }
+  }, [queueSelection]);
   useEffect(() => {
     document.title = role === 'shop' && pending
       ? t('({count}) Print requests · {brand}', { count: pending, brand: brandName })
@@ -237,56 +245,74 @@ export default function Home() {
     }
   }
 
-  async function shopAction(item: Job, action: string, automatic = false) {
-    if (!owned || printing.current || busy) return;
+  async function changeCustomerFile(item: Job, keepSelection: boolean) {
+    if (busy) return;
     await perform(async () => {
-      if (action === 'approve' || action === 'reprint') {
-        const controller = new AbortController();
-        if (!printerKey || !printer) throw new Error('Connect a physical printer in the dashboard first.');
-        printing.current = controller;
-        setPrintStatus(`Preparing request ${item.code}…`);
+      if (item.status === 'draft' || item.status === 'pending') {
         try {
-          const dispatchId = action === 'approve' ? item.id : `${item.id}-${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
-          const output = await preparePrintOutput(item, dispatchId, controller.signal);
-          if (action === 'approve') await updateQueue(item, 'approve', automatic);
-          else {
-            const current = await api<Job>(`jobs/${item.id}`);
-            if (current.status !== 'printing') throw new Error('This request has already closed.');
+          await api(`jobs/${item.id}/action`, item.token, { action: 'cancel' });
+        } catch (error) {
+          if ((error as { status?: number }).status !== 409) throw error;
+          const current = await api<Job>(`jobs/${item.id}`, item.token);
+          if (current.status === 'printing') {
+            updateJob(current);
+            throw new Error('This request is already printing. Upload the replacement as a new request.');
           }
-          controller.signal.throwIfAborted();
-          setPrintStatus(`Sending request ${item.code} to ${printer}…`);
-          const destination = await sendToPrinter(printerKey, output, controller.signal);
-          setSelected(item.id);
-          setNotice(`Request ${item.code} was queued on ${destination}. Mark it ready after the printer finishes.`);
-        } finally {
-          if (printing.current === controller) printing.current = null;
-          setPrintStatus('');
+          if (active(current)) throw error;
         }
-      } else {
+      }
+      resetCustomer(false);
+      if (keepSelection && file) setFile(file);
+    });
+  }
+
+  async function shopAction(item: Job, action: 'approve' | 'retry' | 'reject') {
+    if (!owned || printing.current || busy) return;
+    if (action === 'retry' && item.dispatchState !== 'failed' &&
+      !window.confirm(t('Check the Windows print queue before printing again. Continue?'))) return;
+    await perform(async () => {
+      if (action === 'reject') {
         await updateQueue(item, action);
+        return;
+      }
+      if (!printerKey || !printer) throw new Error('Connect a physical printer in the dashboard first.');
+      const controller = new AbortController();
+      printing.current = controller;
+      setPrintStatus(`Preparing request ${item.code}…`);
+      try {
+        const output = await preparePrintOutput(item, controller.signal);
+        controller.signal.throwIfAborted();
+        const { dispatch } = await updateQueue(item, action);
+        if (!dispatch) throw new Error('Could not obtain the print dispatch.');
+        setSelected(item.id);
+        setPrintStatus(`Sending request ${item.code} to ${printer}…`);
+        try {
+          const destination = await sendToPrinter(printerKey, {
+            ...output, id: dispatch.id, requestId: item.id, ticket: dispatch.token,
+          }, controller.signal);
+          setNotice(`Request ${item.code} was queued on ${destination}.`);
+        } catch (error) {
+          await api(`jobs/${item.id}/dispatch`, dispatch.token, { state: 'unconfirmed' }).catch(() => {});
+          throw error;
+        }
+      } finally {
+        if (printing.current === controller) printing.current = null;
+        setPrintStatus('');
       }
     });
   }
 
-  async function updateQueue(item: Job, action: string, automatic = false) {
+  async function updateQueue(item: Job, action: string) {
     queueRevision.current++;
     try {
-      const next = await api<Job>(`jobs/${item.id}/action`, undefined, { action, automatic });
+      const next = await api<Job>(`jobs/${item.id}/action`, undefined, { action });
       setJobs(old => old.map(j => j.id === item.id ? next : j));
-      if (action === 'complete' || action === 'reject') setSelected(id => id === item.id ? '' : id);
+      if (action === 'reject') setSelected(id => id === item.id ? '' : id);
+      return next;
     } finally {
       queueRevision.current++;
     }
   }
-
-  useEffect(() => {
-    if (role !== 'shop' || !owned?.open || !owned.autoPrint || !printer || busy || printing.current) return;
-    const next = jobs.find(item => item.status === 'pending' && item.received && localDocument(item.id) &&
-      !autoAttempts.current.has(item.id));
-    if (!next) return;
-    autoAttempts.current.add(next.id);
-    void shopAction(next, 'approve', true);
-  }, [role, owned, jobs, busy, printer, transfer.states]);
 
   useEffect(() => {
     if (role === 'shop' && owned?.open) return;
@@ -367,8 +393,21 @@ export default function Home() {
     setOwned(profile);
     setEditingProfile(false);
   });
-  const counterSettings = (data: object) => void perform(async () => {
+  const counterSettings = (data: { open?: boolean; autoPrint?: boolean }) => void perform(async () => {
     queueRevision.current++;
+    if (data.autoPrint) {
+      if (!printerKey || !printer) throw new Error('Connect a physical printer in the dashboard first.');
+      const { counter, key } = await api<{ counter: Profile; key: string }>('profile/station', undefined, {});
+      try {
+        await connectStation(printerKey, key);
+      } catch (error) {
+        const restored = await api<Profile>('profile/settings', undefined, { autoPrint: false });
+        setOwned(restored);
+        throw error;
+      }
+      setOwned(counter);
+      return;
+    }
     const next = await api<Profile>('profile/settings', undefined, data);
     if (!next.open) { setJobs([]); seen.current.clear(); }
     setOwned(next);
@@ -439,8 +478,8 @@ export default function Home() {
       </button>
       <button className="text-button" disabled={busy} onClick={() => resetCustomer(true)}>{t("Change shop")}</button>
     </div>
-    : job.status === 'draft' ? <div className="card-body"><h2>{t("Make it your print.")}</h2><div className="soft-note" role="status"><p>{job.received ? t("File received by the shop.") : t(transfer.states[job.id] || 'Waiting for the shop device…')}</p></div>{job.fileError && <div className="alert" role="alert">{errorText(job.fileError)}</div>}{!job.received && <><input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label={t("Choose print file")} onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="text-button" onClick={() => input.current?.click()}>{t("Select file again")}</button><button className="secondary full" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry device connection")}</button></>}<p className="muted file-summary"><FileText size={17} />{job.name}<span>{job.pages === null ? t("Waiting for the shop to count PDF pages") : t(job.pages === 1 ? '{count} page detected' : '{count} pages detected', { count: job.pages })}</span></p><fieldset><legend>{t("Colour")}</legend><div className="segmented"><button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>{t("Black & white")}</button><button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>{t("Colour")}</button></div></fieldset><fieldset><legend>{t("Sides")}</legend><div className="segmented"><button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>{t("Single sided")}</button><button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>{t("Double sided")}</button></div></fieldset><div className="settings-row"><label>{t("Pages")}<input aria-label={t("Page range")} value={pageRange === 'all' ? (language === 'bn' ? 'সব' : 'all') : range} placeholder={t("all or 1-3, 5")} onChange={e => setRange(e.target.value)} /></label><label>{t("Copies")}<input aria-label={t("Copies")} type="number" min="1" max="20" value={copies} onChange={e => setCopies(Number(e.target.value))} /></label></div>{job.pages !== null && !estimatedPages && <p className="field-error">{t("Use “all” or a valid range, for example 1-3, 5.")}</p>}<Permission allowed={allowEdit} onChange={setAllowEdit} /><div className="cost-row"><span>{t("Estimated cost")}<small>{t('{price} / printed page', { price: money(colour === 'bw' ? shop.bw : shop.colour, language) })}</small></span><strong>{job.pages === null ? '—' : money(estimated, language)}</strong></div><button className="primary full" disabled={busy || !job.received || !estimatedPages || copies < 1 || copies > 20 || copies * estimatedPages > 200} onClick={() => void perform(async () => { updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides, range: pageRange, copies, allowEdit })); })}>{t("Send to shop")} <ArrowRight size={17} /></button><button className="text-button" disabled={busy} onClick={() => void perform(async () => { await api(`jobs/${job.id}/action`, job.token, { action: 'cancel' }); setJob(null); setFile(null); })}>{t("Choose another file")}</button></div>
-    : <div className="card-body tracking"><div className={`status-symbol ${job.status === 'ready' ? 'done' : ''}`}>{job.status === 'ready' ? <Check size={26} /> : <Printer size={26} />}</div><h2>{job.status === 'pending' ? t("Waiting for approval") : t(labels[job.status])}</h2><p className="muted">{job.status === 'ready' ? t("Your print is ready. Pick it up at the counter.") : job.status === 'printing' ? t("The shop has approved your request.") : active(job) ? t("You can leave this screen open for live updates.") : t("This request is closed. The app has released its local copy.")}</p><div className="collection-code"><span>{t("Your collection code")}</span><strong>{job.code}</strong><small>{t("Show this at the counter")}</small></div>{['pending', 'printing', 'ready'].includes(job.status) && <ol className="timeline">{['File sent', 'Operator approval', 'Printing', 'Ready to collect'].map((title, i) => { const phase = job.status === 'ready' ? 4 : job.status === 'printing' ? 3 : 1; return <li className={i < phase ? 'complete' : ''} key={title}><span>{i < phase ? <Check size={12} /> : digits(i + 1)}</span>{t(title)}<small>{i < phase ? t("Done") : i === phase ? t("Now") : t("Next")}</small></li>; })}</ol>}<div className="tracking-file"><FileText size={17} /><span>{job.name}<small>{t("{count} pages", { count: job.pages ?? 0 })} · {job.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(job.settings.copies)} {job.settings.copies === 1 ? t("copy") : t("copies")}</small></span><strong>{money(job.total, language)}</strong></div>{active(job) && !job.received && <div className="transfer-recovery"><div className="soft-note" role="status"><p>{t(transfer.states[job.id] || 'Keep both devices open to transfer the file again.')}</p></div><input ref={input} type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label={t("Choose print file")} onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="secondary" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry transfer")}</button></div>}{active(job) && <Permission allowed={job.allowEdit} disabled={busy} onChange={value => void changePermission(value)} />}<div className="soft-note"><ShieldCheck size={18} /><p>{active(job) ? t("No document is stored on the server. The app releases its local copy when this request closes.") : t("The app released its local copy. Downloads previously saved must be deleted by the shop.")}</p></div>{job.status === 'pending' ? <button className="secondary full danger-text" disabled={busy} onClick={() => void perform(async () => updateJob(await api<Job>(`jobs/${job.id}/action`, job.token, { action: 'cancel' })))}>{t("Cancel request")}</button> : !active(job) ? <><button className="primary full" onClick={() => resetCustomer(false)}>{t("Print another file")} <ArrowRight size={17} /></button><button className="secondary full" onClick={() => resetCustomer(true)}>{t("Back to home")}</button></> : null}</div>}
+    : job.status === 'draft' ? <div className="card-body"><h2>{t("Make it your print.")}</h2><div className="soft-note" role="status"><p>{job.received ? t("File received by the shop.") : t(transfer.states[job.id] || 'Waiting for the shop device…')}</p></div>{job.fileError && <div className="alert" role="alert">{errorText(job.fileError)}</div>}{!job.received && <><input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label={t("Choose print file")} onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="text-button" onClick={() => input.current?.click()}>{t("Select file again")}</button><button className="secondary full" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry device connection")}</button></>}<p className="muted file-summary"><FileText size={17} />{job.name}<span>{job.pages === null ? t("Waiting for the shop to count PDF pages") : t(job.pages === 1 ? '{count} page detected' : '{count} pages detected', { count: job.pages })}</span></p><fieldset><legend>{t("Colour")}</legend><div className="segmented"><button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>{t("Black & white")}</button><button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>{t("Colour")}</button></div></fieldset><fieldset><legend>{t("Sides")}</legend><div className="segmented"><button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>{t("Single sided")}</button><button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>{t("Double sided")}</button></div></fieldset><div className="settings-row"><label>{t("Pages")}<input aria-label={t("Page range")} value={pageRange === 'all' ? (language === 'bn' ? 'সব' : 'all') : range} placeholder={t("all or 1-3, 5")} onChange={e => setRange(e.target.value)} /></label><label>{t("Copies")}<input aria-label={t("Copies")} type="number" min="1" max="20" value={copies} onChange={e => setCopies(Number(e.target.value))} /></label></div>{job.pages !== null && !estimatedPages && <p className="field-error">{t("Use “all” or a valid range, for example 1-3, 5.")}</p>}<Permission allowed={allowEdit} onChange={setAllowEdit} /><div className="cost-row"><span>{t("Estimated cost")}<small>{t('{price} / printed page', { price: money(colour === 'bw' ? shop.bw : shop.colour, language) })}</small></span><strong>{job.pages === null ? '—' : money(estimated, language)}</strong></div><button className="primary full" disabled={busy || !job.received || !estimatedPages || copies < 1 || copies > 20 || copies * estimatedPages > 200} onClick={() => void perform(async () => { updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides, range: pageRange, copies, allowEdit })); })}>{t("Send to shop")} <ArrowRight size={17} /></button><div className="customer-file-actions"><button className="text-button" disabled={busy} onClick={() => void changeCustomerFile(job, true)}><ChevronLeft size={15} />{t('Back to upload')}</button><button className="text-button" disabled={busy} onClick={() => void changeCustomerFile(job, false)}>{t('Choose another file')}</button></div></div>
+    : <div className="card-body tracking"><div className={`status-symbol ${job.status === 'ready' ? 'done' : ''}`}>{job.status === 'ready' ? <Check size={26} /> : <Printer size={26} />}</div><h2>{job.status === 'pending' ? t("Waiting for approval") : t(labels[job.status])}</h2><p className="muted">{job.status === 'ready' ? t("Your print is ready. Pick it up at the counter.") : job.status === 'printing' ? t(job.canRetryPrint ? "The shop is checking the printer." : "The shop has approved your request.") : active(job) ? t("You can leave this screen open for live updates.") : t("This request is closed. The app has released its local copy.")}</p><div className="collection-code"><span>{t("Your collection code")}</span><strong>{job.code}</strong><small>{t("Show this at the counter")}</small></div>{['pending', 'printing', 'ready'].includes(job.status) && <ol className="timeline">{['File sent', 'Operator approval', 'Printing', 'Ready to collect'].map((title, i) => { const phase = job.status === 'ready' ? 4 : job.status === 'printing' ? 3 : 1; return <li className={i < phase ? 'complete' : ''} key={title}><span>{i < phase ? <Check size={12} /> : digits(i + 1)}</span>{t(title)}<small>{i < phase ? t("Done") : i === phase ? t("Now") : t("Next")}</small></li>; })}</ol>}<div className="tracking-file"><FileText size={17} /><span>{job.name}<small>{t("{count} pages", { count: job.pages ?? 0 })} · {job.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(job.settings.copies)} {job.settings.copies === 1 ? t("copy") : t("copies")}</small></span><strong>{money(job.total, language)}</strong></div>{active(job) && !job.received && <div className="transfer-recovery"><div className="soft-note" role="status"><p>{t(transfer.states[job.id] || 'Keep both devices open to transfer the file again.')}</p></div><input ref={input} type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label={t("Choose print file")} onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="secondary" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry transfer")}</button></div>}{active(job) && <Permission allowed={job.allowEdit} disabled={busy} onChange={value => void changePermission(value)} />}<div className="soft-note"><ShieldCheck size={18} /><p>{active(job) ? t("No document is stored on the server. The app releases its local copy when this request closes.") : t("The app released its local copy. Downloads previously saved must be deleted by the shop.")}</p></div>{job.status === 'pending' ? <><button className="secondary full" disabled={busy} onClick={() => void changeCustomerFile(job, false)}>{t('Change file')}</button><button className="secondary full danger-text" disabled={busy} onClick={() => void perform(async () => updateJob(await api<Job>(`jobs/${job.id}/action`, job.token, { action: 'cancel' })))}>{t("Cancel request")}</button></> : job.status === 'printing' ? <a className="secondary full" href={`/#shop=${job.shopCode}`} target="_blank" rel="noopener">{t('Upload another file')}</a> : !active(job) ? <><button className="primary full" onClick={() => resetCustomer(false)}>{t("Print another file")} <ArrowRight size={17} /></button><button className="secondary full" onClick={() => resetCustomer(true)}>{t("Back to home")}</button></> : null}</div>}
     <div className="card-footer"><ShieldCheck size={14} /> {t("A little less waiting. A little more privacy.")}</div></section></div>
     : showAccount ? <div className="setup-wrap"><AccountForm account={identity} mode={authMode} setMode={setAuthMode} busy={busy} submit={(mode, data) => void perform(() => authenticate(mode, data))} /></div>
     : officeInvite ? <div className="setup-wrap"><section className="setup-card"><h1>{t("Join your office")}</h1><p>{t('Accept the invitation as {email} to send requests to the office printer.', { email: identity?.email ?? '' })}</p><button className="primary full" disabled={busy} onClick={() => void perform(async () => {
@@ -461,7 +500,7 @@ export default function Home() {
     <div className="dashboard-grid"><aside className="queue-panel"><div className="queue-heading"><h2>{t("Print requests")}</h2><span>{t('{count} new', { count: pending })}</span></div><div className="queue-list">{visibleJobs.length ? [...visibleJobs].reverse().map(item => <button className={`queue-item ${picked?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelected(item.id)}><div><strong>{item.code}</strong><span className={`status-dot ${item.status}`} /></div><p>{t("{count} pages", { count: item.pages ?? 0 })} · {item.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(item.settings.copies)}×</p><span className={`status-label ${item.status}`}>{t(labels[item.status])}</span></button>) : <div className="empty-queue"><Printer size={29} /><strong>{t("All quiet at the counter.")}</strong><p>{t("New requests appear here automatically.")}</p></div>}</div><div className="shop-qr"><div className="qr-heading"><QrCode size={16} /><strong>{t("Scan to print")}</strong></div>{invite && <div className="qr-code"><QRCodeSVG value={invite} size={144} level="M" marginSize={2} /></div>}<strong className="shop-code">{owned.code}</strong><p>{t("This QR stays the same when you close or reopen the counter.")}</p><button className="text-button" onClick={() => void perform(async () => { await navigator.clipboard.writeText(invite); setNotice('Customer link copied.'); })}>{t("Copy customer link")} <ArrowRight size={13} /></button></div></aside><section className="workspace">
       <section className="printer-panel">
         <h2><Printer size={18} /> {t("Shop printer")}</h2>
-        {printer ? <div className="printer-connection"><p role="status">{t("Connected to")} <strong>{printer}</strong></p><button className="text-button" disabled={busy} onClick={disconnectPrinter}>{t("Disconnect printer")}</button></div> : <>
+        {printer ? <div className="printer-connection"><p role="status">{t("Connected to")} <strong>{printer}</strong></p><button className="text-button" disabled={busy} onClick={() => { if (owned.autoPrint) counterSettings({ autoPrint: false }); disconnectPrinter(); }}>{t("Disconnect printer")}</button></div> : <>
           <p className="muted">{printerKey ? t("Scaprin Print is disconnected. Start the Windows app and select your printer.") : t("Connect a Windows printer to print directly from this dashboard.")}</p>
           <a className="secondary" href={printerDownload} download>{t("Download Scaprin Print for Windows")}</a>
           <p className="fine-print">{t("Extract the ZIP, run Scaprin Print.exe and select your printer. Copy its connection key and allow device access if your browser asks.")}</p>
@@ -474,9 +513,19 @@ export default function Home() {
           </form>
         </>}
         <label className="check-row"><input type="checkbox" checked={owned.autoPrint} disabled={busy || (!owned.autoPrint && (!owned.open || !printer))} onChange={event => counterSettings({ autoPrint: event.target.checked })} /> {t("Automatic printing")}</label>
-        <p className="fine-print">{owned.autoPrint && !printer ? t("Automatic printing is paused until your printer reconnects.") : t("Keep Scaprin Print and this dashboard open. Requests are sent using their selected print settings.")}</p>
+        <p className="fine-print">{owned.autoPrint ? t("Keep Scaprin Print open and your laptop awake. You can minimize or close this dashboard.") : t("Keep Scaprin Print and this dashboard open. Requests are sent using their selected print settings.")}</p>
       </section>
       {printStatus && <p className="print-status" role="status">{t(printStatus)}</p>}
-      <div className={`notification-banner ${notice ? '' : 'quiet'}`} role="status"><Bell size={17} />{t(notice || (owned.open ? 'Waiting for the next print.' : 'Open the counter to receive new requests.'))}{notice && <button className="icon-button" aria-label={t("Dismiss notification")} onClick={() => setNotice('')}><X size={15} /></button>}</div>{picked && ['pending', 'printing'].includes(picked.status) ? <div className="request-workspace">{(!picked.received || !localDocument(picked.id)) && <div className="soft-note" role="status"><p>{t(transfer.states[picked.id] || 'File is missing from this browser. Keep the customer tab open to transfer again.')}</p><button className="secondary" onClick={() => transfer.retry(picked.id)}>{t("Retry transfer")}</button></div>}<Preview key={picked.id} job={picked} /><div className="request-details"><section className="detail-card"><div className="detail-title"><h2>{picked.code}</h2><span className={`status-label ${picked.status}`}>{t(labels[picked.status])}</span></div><dl><div><dt>{t("File")}</dt><dd>{picked.name}</dd></div><div><dt>{t("Pages")}</dt><dd>{digits(picked.pages)}</dd></div><div><dt>{t("Colour")}</dt><dd>{picked.settings.colour === 'bw' ? t("Black & white") : t("Colour")}</dd></div><div><dt>{t("Sides")}</dt><dd>{picked.settings.sides === 'single' ? t("Single") : t("Double")}</dd></div><div><dt>{t("Page range")}</dt><dd>{picked.settings.range === 'all' ? t("All pages") : digits(picked.settings.range)}</dd></div><div><dt>{t("Copies")}</dt><dd>{digits(picked.settings.copies)}</dd></div><div className="total-detail"><dt>{t("Estimated cost")}</dt><dd>{money(picked.total, language)}</dd></div></dl></section><section className={`edit-card ${picked.allowEdit ? 'enabled' : ''}`}><span className="edit-icon">{picked.allowEdit ? <Download size={20} /> : <LockKeyhole size={20} />}</span><strong>{picked.allowEdit ? t("Editing allowed by customer") : t("Download button is locked")}</strong><p>{picked.allowEdit ? t("Download the original, then rotate, crop or edit it in any app. Print the edited file from that app.") : t("The customer needs to enable the app’s download and edit button.")}</p><button className="secondary full" disabled={!picked.allowEdit || !picked.received || !localDocument(picked.id) || busy} onClick={() => void download(picked)}><Download size={16} /> {t("Edit file · download")}</button></section><div className="print-actions">{picked.status === 'pending' ? <><button className="primary full" disabled={busy || !printer || !picked.received || !localDocument(picked.id)} onClick={() => void shopAction(picked, 'approve')}><Printer size={18} /> {t("Approve and print")}</button><button className="secondary full danger-text" disabled={busy} onClick={() => void shopAction(picked, 'reject')}>{t("Reject request")}</button></> : <><button className="primary full" disabled={busy} onClick={() => void shopAction(picked, 'complete')}><Check size={18} /> {t("Mark printed & ready")}</button><button className="secondary full" disabled={busy || !printer || !picked.received || !localDocument(picked.id)} onClick={() => void shopAction(picked, 'reprint')}>{t("Print again")}</button></>}<p className="fine-print">{t("Scaprin sends the selected pages, copies and printer settings. Mark ready after checking the printed pages.")}</p><p className="fine-print"><ShieldCheck size={15} /> {t("Files stay on the devices. A receiving browser can save file contents outside this app; the download switch controls the app’s button. Delete any saved copies after printing.")}</p></div></div></div> : <div className="workspace-empty"><span><Printer size={40} /></span><h2>{picked ? t(labels[picked.status]) : t("A clear counter. A fresh start.")}</h2><p>{picked ? t('Request {code} is closed. The app has released its local copy.', { code: picked.code }) : t("Share the shop QR with your customers. Select a request here to preview, approve and print.")}</p><div className="empty-features"><span><ShieldCheck size={17} /> {t("Customer controls")}</span><span><Check size={17} /> {t("Approve before printing")}</span></div></div>}</section></div></>}
+      <div className={`notification-banner ${notice ? '' : 'quiet'}`} role="status"><Bell size={17} />{t(notice || (owned.open ? 'Waiting for the next print.' : 'Open the counter to receive new requests.'))}{notice && <button className="icon-button" aria-label={t("Dismiss notification")} onClick={() => setNotice('')}><X size={15} /></button>}</div>{picked && ['pending', 'printing'].includes(picked.status) ? <div className="request-workspace">{(!owned.autoPrint && (!picked.received || !localDocument(picked.id))) && <div className="soft-note" role="status"><p>{t(transfer.states[picked.id] || 'File is missing from this browser. Keep the customer tab open to transfer again.')}</p><button className="secondary" onClick={() => transfer.retry(picked.id)}>{t("Retry transfer")}</button></div>}{owned.autoPrint ? <div className="soft-note"><p>{t('The Windows app receives files while automatic printing is on.')}</p></div> : <Preview key={picked.id} job={picked} />}<div className="request-details"><section className="detail-card"><div className="detail-title"><h2>{picked.code}</h2><span className={`status-label ${picked.status}`}>{t(labels[picked.status])}</span></div><dl><div><dt>{t("File")}</dt><dd>{picked.name}</dd></div><div><dt>{t("Pages")}</dt><dd>{digits(picked.pages)}</dd></div><div><dt>{t("Colour")}</dt><dd>{picked.settings.colour === 'bw' ? t("Black & white") : t("Colour")}</dd></div><div><dt>{t("Sides")}</dt><dd>{picked.settings.sides === 'single' ? t("Single") : t("Double")}</dd></div><div><dt>{t("Page range")}</dt><dd>{picked.settings.range === 'all' ? t("All pages") : digits(picked.settings.range)}</dd></div><div><dt>{t("Copies")}</dt><dd>{digits(picked.settings.copies)}</dd></div><div className="total-detail"><dt>{t("Estimated cost")}</dt><dd>{money(picked.total, language)}</dd></div></dl></section><section className={`edit-card ${picked.allowEdit ? 'enabled' : ''}`}><span className="edit-icon">{picked.allowEdit ? <Download size={20} /> : <LockKeyhole size={20} />}</span><strong>{picked.allowEdit ? t("Editing allowed by customer") : t("Download button is locked")}</strong><p>{picked.allowEdit ? t("Download the original, then rotate, crop or edit it in any app. Print the edited file from that app.") : t("The customer needs to enable the app’s download and edit button.")}</p><button className="secondary full" disabled={!picked.allowEdit || !picked.received || !localDocument(picked.id) || busy} onClick={() => void download(picked)}><Download size={16} /> {t("Edit file · download")}</button></section><div className="print-actions">{picked.status === 'pending' ? <>
+      {!owned.autoPrint && <button className="primary full" disabled={busy || !printer || !picked.received || !localDocument(picked.id)} onClick={() => void shopAction(picked, 'approve')}><Printer size={18} /> {t("Approve and print")}</button>}
+      <button className="secondary full danger-text" disabled={busy} onClick={() => void shopAction(picked, 'reject')}>{t("Reject request")}</button>
+    </> : <>
+      <p className="fine-print" role="status">{t(picked.dispatchState === 'failed'
+        ? 'Windows could not start this print. Check your printer and try again.'
+        : picked.canRetryPrint
+          ? 'Windows has not confirmed completion. Check the printer queue before trying again.'
+          : 'The customer will see Ready to collect when Windows reports that printing is complete.')}</p>
+      {picked.canRetryPrint && !owned.autoPrint && <button className="secondary full" disabled={busy || !printer || !picked.received || !localDocument(picked.id)} onClick={() => void shopAction(picked, 'retry')}>{t("Print again")}</button>}
+    </>}<p className="fine-print"><ShieldCheck size={15} /> {t("Files stay on the devices. A receiving browser can save file contents outside this app; the download switch controls the app’s button. Delete any saved copies after printing.")}</p></div></div></div> : <div className="workspace-empty"><span><Printer size={40} /></span><h2>{picked ? t(labels[picked.status]) : t("A clear counter. A fresh start.")}</h2><p>{picked ? t('Request {code} is closed. The app has released its local copy.', { code: picked.code }) : t("Share the shop QR with your customers. Select a request here to preview, approve and print.")}</p><div className="empty-features"><span><ShieldCheck size={17} /> {t("Customer controls")}</span><span><Check size={17} /> {t("Approve before printing")}</span></div></div>}</section></div></>}
   </main><footer><span className="footer-brand">{brandName}</span><span>{t("Scan to Print")}</span><span><LockKeyhole size={12} /> {t("Your permission is part of the process.")}</span></footer>{scanner && <QrScanner onClose={() => setScanner(false)} onScan={value => { setScanner(false); let scanned = value; try { const parsed = new URL(value); if (parsed.origin !== location.origin) throw new Error(); scanned = new URLSearchParams(parsed.hash.slice(1)).get('shop') || ''; } catch { if (!/^[A-F0-9]{10}$/i.test(value)) { setError('Scan a shop QR from this website.'); return; } } setCode(scanned); void perform(async () => { await connectToShop(scanned); }); }} />}</>;
 }

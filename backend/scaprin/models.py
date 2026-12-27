@@ -35,6 +35,7 @@ class Counter(models.Model):
     colour = models.DecimalField(max_digits=6, decimal_places=2, default=10)
     is_open = models.BooleanField(default=True)
     auto_print = models.BooleanField(default=False)
+    station_digest = models.CharField(max_length=64, null=True, unique=True)
     sequence = models.PositiveBigIntegerField(default=0)
 
 
@@ -63,6 +64,8 @@ class Job(models.Model):
     pages = models.PositiveSmallIntegerField(null=True)
     received = models.BooleanField(default=False)
     file_error = models.CharField(max_length=200, blank=True)
+    dispatch_id = models.CharField(max_length=32, blank=True)
+    dispatch_state = models.CharField(max_length=12, blank=True)
     status = models.CharField(max_length=10, default="draft")
     settings = models.JSONField()
     paper = models.CharField(max_length=6)

@@ -8,6 +8,8 @@ const sizes: Record<string, [number, number]> = {
 type ImageResource = { mime: string; data: string };
 export type PrintOutput = {
   id: string;
+  requestId: string;
+  ticket: string;
   html: string;
   images: ImageResource[];
   paper: string;
@@ -24,7 +26,7 @@ function imageData(image: Blob) {
   });
 }
 
-export async function preparePrintOutput(job: Job, id: string, signal: AbortSignal): Promise<PrintOutput> {
+export async function preparePrintOutput(job: Job, signal: AbortSignal): Promise<Omit<PrintOutput, 'id' | 'requestId' | 'ticket'>> {
   const source = localDocument(job.id);
   if (!source || !job.received || !job.pages) throw new Error('The file needs to reach this dashboard before it can print.');
   const pages = pageNumbers(job.settings.range, source.pages);
@@ -35,20 +37,19 @@ export async function preparePrintOutput(job: Job, id: string, signal: AbortSign
   const images: ImageResource[] = [];
   const templates: string[] = [];
 
-  for (const page of pages) {
+  for (let index = 0; index < pages.length; index += 2) {
     signal.throwIfAborted();
-    const content = await source.page(page);
-    let markup: string;
-    if (content.image) {
-      const data = await imageData(content.image);
-      markup = `<img src="images/${images.length}" alt="">`;
-      images.push({ mime: content.image.type, data });
-    } else if (content.html) {
-      markup = `<div class="local-word-page">${content.html}</div>`;
-    } else {
+    const pair = await Promise.all(pages.slice(index, index + 2).map(async page => {
+      const content = await source.page(page);
+      if (content.image) return { resource: { mime: content.image.type, data: await imageData(content.image) } };
+      if (content.html) return { markup: `<div class="local-word-page">${content.html}</div>` };
       throw new Error(`Page ${page} could not be rendered.`);
+    }));
+    for (const page of pair) {
+      const markup = page.markup || `<img src="images/${images.length}" alt="">`;
+      if (page.resource) images.push(page.resource);
+      templates.push(`<div class="print-sheet${grayscale}">${markup}</div>`);
     }
-    templates.push(`<div class="print-sheet${grayscale}">${markup}</div>`);
   }
   signal.throwIfAborted();
 
@@ -75,5 +76,5 @@ export async function preparePrintOutput(job: Job, id: string, signal: AbortSign
   .local-word-page { width: 100%; align-self: flex-start; overflow: hidden; }
   .local-word-page section.docx { width: 100% !important; height: auto !important; min-height: 0 !important; margin: 0 !important; box-shadow: none !important; }
 </style></head><body>${sheets.join('')}</body></html>`;
-  return { id, html, images, paper, sides: job.settings.sides, colour: job.settings.colour };
+  return { html, images, paper, sides: job.settings.sides, colour: job.settings.colour };
 }

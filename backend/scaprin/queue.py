@@ -10,6 +10,7 @@ from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
+from django.views.decorators.csrf import csrf_exempt
 
 from .http import ApiError, api, bearer, limit, payload, require_account
 from .models import Counter, Invitation, Job, OfficeMember
@@ -30,15 +31,23 @@ def counter_info(counter, owner=False):
         "bw": float(counter.bw), "colour": float(counter.colour),
     }
     if owner:
-        result.update(operator=counter.operator, phone=counter.phone, autoPrint=counter.auto_print)
+        result.update(operator=counter.operator, phone=counter.phone, autoPrint=automatic(counter))
     return result
+
+
+def retryable(job, now):
+    # An unanswered claim may have reached Windows. Ask the operator to check the queue before retrying.
+    return (
+        not job.dispatch_id or job.dispatch_state in ("failed", "unconfirmed")
+        or (not job.dispatch_state and job.expires <= now + timedelta(minutes=58))
+    )
 
 
 def info(job):
     return {
         "id": job.id, "code": f"A-{job.number}", "shopCode": job.counter.code, "name": job.name,
         "size": job.size, "pages": job.pages, "received": job.received, "fileError": job.file_error,
-        "status": job.status, "allowEdit": job.allow_edit, "total": float(job.total),
+        "status": job.status, "dispatchState": job.dispatch_state, "canRetryPrint": job.status == "printing" and retryable(job, timezone.now()), "allowEdit": job.allow_edit, "total": float(job.total),
         "settings": job.settings, "paper": job.paper, "created": int(job.created.timestamp() * 1000),
     }
 
@@ -74,8 +83,23 @@ def get_owned(user):
     return counter
 
 
+def automatic(counter):
+    return bool(counter.is_open and counter.auto_print and counter.station_digest)
+
+
+def station_digest(secret):
+    return sha256(secret.encode()).hexdigest() if re.fullmatch(r"[0-9a-f]{64}", secret) else None
+
+
+def dispatch_token(job):
+    return salted_hmac("scaprin.print-dispatch", f"{job.id}:{job.dispatch_id}", algorithm="sha256").hexdigest()
+
+
 def job_role(job, user, secret):
-    if re.fullmatch(r"[0-9a-f]{64}", secret) and secrets.compare_digest(secret, token(job)):
+    digest = station_digest(secret)
+    if digest and automatic(job.counter) and secrets.compare_digest(digest, job.counter.station_digest):
+        return "station"
+    if digest and secrets.compare_digest(secret, token(job)):
         if job.submitter_id is not None:
             if job.submitter_id != user.pk:
                 raise ApiError(403, "Log in with the account that sent this file.")
@@ -153,6 +177,7 @@ def profile(request):
             if counter.kind != fields["kind"]:
                 close_jobs(counter)
                 counter.auto_print = False
+                counter.station_digest = None
             for key, value in fields.items():
                 setattr(counter, key, value)
             counter.save()
@@ -174,10 +199,61 @@ def counter_settings(request):
         if not counter.is_open:
             counter.auto_print = False
             close_jobs(counter)
-    if "autoPrint" in data and counter.is_open:
-        counter.auto_print = data["autoPrint"]
-    counter.save(update_fields=["is_open", "auto_print"])
+    if data.get("autoPrint"):
+        raise ApiError(400, "Enable automatic printing from the updated Windows app.")
+    if not counter.is_open or data.get("autoPrint") is False:
+        counter.auto_print = False
+        counter.station_digest = None
+    counter.save(update_fields=["is_open", "auto_print", "station_digest"])
     return counter_info(counter, owner=True)
+
+
+@api("POST")
+@transaction.atomic
+def start_station(request):
+    user = require_account(request)
+    counter = Counter.objects.select_for_update().filter(owner=user, is_open=True).first()
+    if counter is None:
+        raise ApiError(409, "Open your counter before enabling automatic printing.")
+    key = secrets.token_hex(32)
+    counter.auto_print, counter.station_digest = True, station_digest(key)
+    counter.save(update_fields=["auto_print", "station_digest"])
+    return {"counter": counter_info(counter, owner=True), "key": key}
+
+
+@api("GET")
+def station_queue(request):
+    digest = station_digest(bearer(request))
+    counter = Counter.objects.filter(station_digest=digest, auto_print=True, is_open=True).first() if digest else None
+    if counter is None:
+        raise ApiError(403, "This automatic printing connection has ended.")
+    jobs = Job.objects.filter(counter=counter, status__in=("draft", "pending"), expires__gt=timezone.now())
+    return {"counter": counter_info(counter), "jobs": [info(job) for job in jobs.select_related("counter").order_by("created")]}
+
+
+@csrf_exempt
+@api("POST")
+@transaction.atomic
+def dispatch_report(request, job_id):
+    secret = bearer(request)
+    job = Job.objects.select_for_update().filter(pk=job_id).first()
+    if not job or not job.dispatch_id or not station_digest(secret) or not secrets.compare_digest(secret, dispatch_token(job)):
+        raise ApiError(403, "This print dispatch is unavailable.")
+    state = payload(request).get("state")
+    if state not in ("queued", "finished", "failed", "unconfirmed"):
+        raise ApiError(400, "Invalid print status.")
+    if job.status != "printing" or job.expires <= timezone.now():
+        # A matching late or repeated receipt is acknowledged without reopening the request.
+        return {"status": job.status}
+    if (state == "queued" and job.dispatch_state in ("failed", "unconfirmed")) or (
+        state == "unconfirmed" and job.dispatch_state == "failed"
+    ):
+        return {"status": job.status}
+    job.dispatch_state = state
+    if state == "finished":
+        job.status, job.expires = "ready", timezone.now() + HOUR
+    job.save(update_fields=["dispatch_state", "status", "expires"])
+    return {"status": job.status}
 
 
 @api("GET", "POST")
@@ -329,7 +405,11 @@ def job_view(request, job_id, operation=None):
 
     data = payload(request)
     owner = role == "shop"
-    if operation == "received" and owner:
+    station = role == "station"
+    dispatch = None
+    if station and operation != "received" and not (operation == "action" and data.get("action") == "approve"):
+        raise ApiError(403, "This action is unavailable for this account or request.")
+    if operation == "received" and (station or (owner and not automatic(job.counter))):
         received, pages, error = data.get("received"), data.get("pages", job.pages), data.get("error", "")
         if type(received) is not bool or not isinstance(error, str) or len(error) > 200 or re.search(r"[\x00\ud800-\udfff]", error):
             raise ApiError(400, "Invalid receipt.")
@@ -360,15 +440,19 @@ def job_view(request, job_id, operation=None):
             job.status, job.expires = "cancelled", now + HOUR
         elif action == "reject" and owner and job.status == "pending":
             job.status, job.expires = "rejected", now + HOUR
-        elif action == "approve" and owner and job.received and job.status == "pending":
-            if data.get("automatic", False) and not job.counter.auto_print:
-                raise ApiError(409, "Automatic printing is turned off at this counter.")
-            job.status = "printing"
-        elif action == "complete" and owner and job.status == "printing":
-            job.status, job.expires = "ready", now + HOUR
+        elif (
+            action == "approve" and job.received and job.status == "pending"
+            and (station or (owner and not automatic(job.counter)))
+        ) or (
+            action == "retry" and owner and not automatic(job.counter) and job.received
+            and job.status == "printing" and retryable(job, now)
+        ):
+            job.status, job.expires = "printing", now + HOUR
+            job.dispatch_id, job.dispatch_state = secrets.token_hex(16), ""
+            dispatch = {"id": job.dispatch_id, "token": dispatch_token(job)}
         else:
             raise ApiError(409, "This action is unavailable for the current request.")
     else:
         raise ApiError(403, "This action is unavailable for this account or request.")
     job.save()
-    return info(job)
+    return {**info(job), "dispatch": dispatch} if dispatch else info(job)
