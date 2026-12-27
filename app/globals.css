@@ -76,3 +76,5 @@ html[lang="bn"] .intro h1 { line-height: 1.16; }
 
 .customer-file-actions { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .customer-file-actions button { display: inline-flex; gap: 4px; align-items: center; }
+.draft-serial { margin: 0 0 14px; color: var(--green); font-size: 13px; font-weight: 600; }
+.queue-item strong, .detail-title h2 { overflow-wrap: anywhere; }

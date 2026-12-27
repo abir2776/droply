@@ -118,6 +118,12 @@ test('customer sends a print-only file, operator approves and prints, completion
   const peers = await openCounter(browser, false, false);
   try {
     const job = await upload(peers.customer, peers.png);
+    const serial = peers.customer.locator('.collection-code');
+    await expect(serial.getByText('Serial number', { exact: true })).toBeVisible();
+    await expect(serial.getByText(job.code, { exact: true })).toBeVisible();
+    const queueEntry = peers.operator.locator('.queue-list').getByRole('button', { name: `Serial number ${job.code}` });
+    await expect(queueEntry).toBeVisible();
+    await expect(peers.operator.getByRole('heading', { name: `Serial number ${job.code}`, exact: true })).toBeVisible();
     await expect(peers.operator.getByRole('button', { name: 'Approve and print', exact: true })).toBeVisible();
     await expect(peers.operator.getByRole('button', { name: 'Edit file · download' })).toBeDisabled();
     await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
@@ -141,11 +147,16 @@ test('customer sends a print-only file, operator approves and prints, completion
     await expect(peers.customer.getByRole('heading', { name: 'Printing', exact: true })).toBeVisible();
     await peers.finishPrint();
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect', exact: true })).toBeVisible();
+    await expect(peers.customer.locator('.collection-code strong')).toHaveText(job.code);
+    await queueEntry.click();
+    await expect(peers.operator.locator('.workspace-empty').getByText(`Serial number ${job.code}`, { exact: true })).toBeVisible();
     await expect(peers.operator.locator('.print-sheet')).toHaveCount(0);
     await peers.customer.getByRole('button', { name: 'Print another file' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
     const next = await upload(peers.customer, peers.png);
     expect(next.id).not.toBe(job.id);
+    expect(next.code).not.toBe(job.code);
+    await peers.operator.locator('.queue-list').getByRole('button', { name: `Serial number ${next.code}` }).click();
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
     await expect.poll(() => peers.prints.length).toBe(2);
     await peers.finishPrint();
@@ -482,7 +493,9 @@ test('office invitation grants print access and the admin controls approval', as
     await expect(invite).toHaveValue(/#invite=/);
     await peers.customer.goto(await invite.inputValue());
     await expect(peers.customer.getByRole('heading', { name: 'Log in to Scaprin' })).toBeVisible();
+    await expect(peers.customer.getByRole('button', { name: 'Printer setup', exact: true })).toHaveCount(0);
     await register(peers.customer, `employee-${randomBytes(7).toString('hex')}@example.com`);
+    await expect(peers.customer.locator('#printer-setup')).toHaveCount(0);
     await peers.customer.getByRole('button', { name: 'Accept office invitation' }).click();
     await upload(peers.customer, peers.png);
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
@@ -493,16 +506,25 @@ test('office invitation grants print access and the admin controls approval', as
 });
 
 
-test('printer setup is available from the top and appears on the first sign-in only', async ({ page }) => {
+test('printer setup is exclusive to shop operators and opens on the first visit after sign-in', async ({ page }) => {
   await page.goto('/');
   const guide = page.getByRole('region', { name: 'Set up direct printing' });
+  const setup = page.getByRole('button', { name: 'Printer setup', exact: true });
   await expect(guide).toHaveCount(0);
-  await page.getByRole('button', { name: 'Printer setup', exact: true }).click();
+  await expect(setup).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Shop dashboard', exact: true }).click();
+  await setup.click();
   await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' }))
     .toHaveAttribute('href', '/downloads/scaprin-print-windows-x64.zip');
   await guide.getByRole('button', { name: 'Close printer setup', exact: true }).first().click();
   const email = `guide-${randomBytes(7).toString('hex')}@example.com`;
   await register(page, email);
+  await expect(guide).toBeVisible();
+  await page.getByRole('tab', { name: 'Customer', exact: true }).click();
+  await expect(guide).toHaveCount(0);
+  await expect(setup).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Download Scaprin Print for Windows' })).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Shop dashboard', exact: true }).click();
   await expect(guide).toBeVisible();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('bn');
   await expect(page.locator('html')).toHaveAttribute('lang', 'bn');
@@ -521,7 +543,7 @@ test('printer setup is available from the top and appears on the first sign-in o
   await page.locator('form').getByRole('button', { name: 'Log in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Set up your print counter' })).toBeVisible();
   await expect(guide).toHaveCount(0);
-  await page.getByRole('button', { name: 'Printer setup', exact: true }).click();
+  await setup.click();
   await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' })).toBeVisible();
 });
 
@@ -532,12 +554,14 @@ test('Bangla customers can use Bengali page numbers and operators see localized 
     await peers.customer.getByLabel('প্রিন্টের ফাইল বেছে নিন').setInputFiles({ name: 'Assignment.png', mimeType: 'image/png', buffer: peers.png });
     await peers.customer.getByRole('button', { name: 'এগিয়ে যান', exact: true }).click();
     await expect(peers.customer.getByText('১টি পৃষ্ঠা পাওয়া গেছে')).toBeVisible({ timeout: 20_000 });
+    await expect(peers.customer.getByText('সিরিয়াল নম্বর A-1', { exact: true })).toBeVisible();
     await expect(peers.customer.getByLabel('পৃষ্ঠা পরিসর', { exact: true })).toHaveValue('সব');
     await peers.customer.getByLabel('পৃষ্ঠা পরিসর', { exact: true }).fill('১');
     await peers.customer.getByRole('button', { name: 'দোকানে পাঠান', exact: true }).click();
     await expect(peers.customer.getByRole('heading', { name: 'অনুমোদনের অপেক্ষায়' })).toBeVisible();
     await peers.operator.getByRole('combobox', { name: 'Language', exact: true }).selectOption('bn');
     await expect(peers.operator.getByRole('heading', { name: 'প্রিন্টের অনুরোধ' })).toBeVisible();
+    await expect(peers.operator.getByRole('heading', { name: 'সিরিয়াল নম্বর A-1', exact: true })).toBeVisible();
     await peers.operator.getByRole('button', { name: 'অনুমোদন করে প্রিন্ট করুন', exact: true }).click();
     await expect.poll(() => peers.prints.length).toBe(1);
     await expect(peers.operator.getByText(/অনুরোধটি Test physical printer-এর তালিকায় গেছে/)).toBeVisible();
