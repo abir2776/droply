@@ -1,9 +1,10 @@
 import { isPdfName, isPresentationName, printFileError } from './print-limits.mjs';
-import { presentationPdf } from './print-client';
+import { convertedPdf } from './print-client';
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
 
 export type LocalPage = { image?: Blob; html?: string };
-export type LocalDocument = { file: File; pages: number; page: (number: number) => Promise<LocalPage>; dispose: () => void };
+export type LocalDocument = { files: File[]; pages: number; page: (number: number, maxPixels?: number) => Promise<LocalPage>; dispose: () => void };
+export type DocumentReceiver = { id: string; secret?: string; index?: number; signal?: AbortSignal };
 const documents = new Map<string, LocalDocument>();
 export function rememberDocument(id: string, document: LocalDocument) {
   forgetDocument(id);
@@ -13,25 +14,27 @@ export function localDocument(id: string) { return documents.get(id); }
 export function forgetDocument(id: string) { documents.get(id)?.dispose(); documents.delete(id); }
 export function forgetAllDocuments() { for (const id of documents.keys()) forgetDocument(id); }
 
-export async function prepareDocument(file: File, receiver?: { id: string; secret?: string }): Promise<LocalDocument> {
+export async function prepareDocument(file: File, receiver?: DocumentReceiver): Promise<LocalDocument> {
   const invalid = printFileError(file);
   if (invalid) throw new Error(invalid);
   const controller = new AbortController();
-  const { signal } = controller;
+  const signal = receiver?.signal ? AbortSignal.any([controller.signal, receiver.signal]) : controller.signal;
+  const convert = isPresentationName(file.name) || (receiver?.index !== undefined && /\.docx$/i.test(file.name));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(new Error('Checking this file took too long. Retry or choose another file.'));
       controller.abort();
-    }, isPresentationName(file.name) ? 65_000 : isPdfName(file.name) ? 25_000 : 15_000);
+    }, convert ? 65_000 : isPdfName(file.name) ? 25_000 : 15_000);
   });
   try {
     const open = async () => {
-      if (!isPresentationName(file.name)) return openDocument(file, signal);
+      signal.throwIfAborted();
+      if (!convert) return openDocument(file, signal);
       if (!receiver) throw new Error('PowerPoint is prepared on the receiving device.');
-      const pdf = await presentationPdf(file, receiver.id, receiver.secret, signal);
+      const pdf = await convertedPdf(file, receiver.id, receiver.secret, signal, receiver.index);
       const document = await openPdf(new File([pdf], 'slides.pdf', { type: 'application/pdf' }), signal);
-      return { ...document, file };
+      return { ...document, files: [file] };
     };
     return await Promise.race([open(), timeout]);
   } finally {
@@ -91,10 +94,10 @@ async function openPdf(file: File, signal: AbortSignal): Promise<LocalDocument> 
       failed,
     ]);
     if (pdf.numPages < 1 || pdf.numPages > 100) throw new Error('Choose a document with 1 to 100 pages.');
-    async function renderPdfPage(number: number): Promise<LocalPage> {
+    async function renderPdfPage(number: number, maxPixels = 2000): Promise<LocalPage> {
       const page = await pdf.getPage(number);
       const original = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: Math.min(2, 2000 / Math.max(original.width, original.height)) });
+      const viewport = page.getViewport({ scale: Math.min(2, maxPixels / Math.max(original.width, original.height)) });
       const canvas = document.createElement('canvas');
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
@@ -108,7 +111,7 @@ async function openPdf(file: File, signal: AbortSignal): Promise<LocalDocument> 
         page.cleanup();
       }
     }
-    return { file, pages: pdf.numPages, dispose, page: number => Promise.race([renderPdfPage(number), failed]) };
+    return { files: [file], pages: pdf.numPages, dispose, page: (number, maxPixels) => Promise.race([renderPdfPage(number, maxPixels), failed]) };
   } catch (error) {
     dispose();
     throw error;
@@ -130,7 +133,7 @@ async function openDocument(file: File, signal: AbortSignal): Promise<LocalDocum
     if (!pages.length || pages.length > 100) throw new Error('Choose a document with 1 to 100 pages. Export Word documents as PDF for exact page counts.');
     const css = [...styles.querySelectorAll('style')].map(style => style.outerHTML).join('');
     const contents = pages.map(page => DOMPurify.sanitize(`<div>${css}${page.outerHTML}</div>`, { ADD_TAGS: ['style'], FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input'], FORBID_ATTR: ['srcset'] }));
-    return { file, pages: contents.length, dispose: () => {}, page: async number => ({ html: contents[number - 1] }) };
+    return { files: [file], pages: contents.length, dispose: () => {}, page: async number => ({ html: contents[number - 1] }) };
   }
   const url = URL.createObjectURL(file);
   const release = () => URL.revokeObjectURL(url);
@@ -141,5 +144,5 @@ async function openDocument(file: File, signal: AbortSignal): Promise<LocalDocum
     signal.removeEventListener('abort', release);
     release();
   }
-  return { file, pages: 1, dispose: () => {}, page: async () => ({ image: new Blob([file], { type: extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : `image/${extension}` }) }) };
+  return { files: [file], pages: 1, dispose: () => {}, page: async () => ({ image: new Blob([file], { type: extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : `image/${extension}` }) }) };
 }

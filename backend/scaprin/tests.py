@@ -165,6 +165,30 @@ class PrintApiTests(TestCase):
         self.assertEqual(self.post(self.owner, actions[1], {"action": "approve"}).status_code, 200)
         self.assertEqual(self.post(station, actions[1], {"action": "approve"}, **auth).status_code, 200)
 
+    def test_combined_sheet_uses_one_draft_and_one_printed_page_per_copy(self):
+        code = self.create_profile()
+        Counter.objects.filter(code=code).update(sides="double")
+        path = f"/api/print/shops/{code}/jobs"
+        files = [{"name": "cover.png", "size": 100}, {"name": "handout.pdf", "size": 200}]
+        data = {"sheetFiles": files, "requestKey": str(uuid4())}
+        self.assertEqual(self.post(self.customer, path, {"sheetFiles": files[:1]}).status_code, 400)
+        oversized = [{"name": "cover.png", "size": 20 * 1024 * 1024 + 1}, files[1]]
+        self.assertEqual(self.post(self.customer, path, {"sheetFiles": oversized}).status_code, 413)
+        created = self.post(self.customer, path, data)
+        self.assertEqual(created.status_code, 201)
+        job = created.json()
+        self.assertEqual((job["sheetFiles"], job["pages"], job["settings"]["sides"]), (files, 1, "single"))
+        self.assertEqual(self.post(self.customer, path, data).json(), job)
+        self.assertEqual(self.post(self.customer, path, {**data, "sheetFiles": files[::-1]}).status_code, 409)
+        self.assertEqual(Job.objects.count(), 1)
+        route = f"/api/print/jobs/{job['id']}"
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {job['token']}"}
+        self.assertEqual(self.post(self.owner, f"{route}/received", {"received": True, "pages": 2}).status_code, 409)
+        self.assertEqual(self.post(self.owner, f"{route}/received", {"received": True, "pages": 1}).status_code, 200)
+        settings = {"colour": "bw", "sides": "single", "copies": 3, "range": "all", "allowEdit": False}
+        self.assertEqual(self.post(self.customer, f"{route}/submit", {**settings, "sides": "double"}, **auth).status_code, 400)
+        self.assertEqual(self.post(self.customer, f"{route}/submit", settings, **auth).json()["total"], 6.75)
+
     def test_nearby_only_shows_public_counters_within_five_km_and_keeps_the_first_shop_location(self):
         origin = {"latitude": 23.75, "longitude": 90.40}
         profile = self.post(self.owner, "/api/print/profile", {**self.profile, "location": origin}).json()

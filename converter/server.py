@@ -10,6 +10,7 @@ from threading import BoundedSemaphore
 MAX_INPUT = 20 * 1024 * 1024
 MAX_OUTPUT = 32 * 1024 * 1024
 WORKERS = BoundedSemaphore(2)
+PDF_FILTERS = {"/ppt": "impress_pdf_Export", "/pptx": "impress_pdf_Export", "/docx": "writer_pdf_Export"}
 MACRO_POLICY = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting">
@@ -23,7 +24,7 @@ class Converter(BaseHTTPRequestHandler):
         self.connection.settimeout(45)
 
     def do_POST(self):
-        if self.path not in ("/ppt", "/pptx"):
+        if self.path not in PDF_FILTERS:
             self.send_error(404)
             return
         length = self.headers.get("Content-Length", "")
@@ -34,7 +35,7 @@ class Converter(BaseHTTPRequestHandler):
             self.send_error(503)
             return
         try:
-            with tempfile.TemporaryDirectory(prefix="scaprin-slide-") as temporary:
+            with tempfile.TemporaryDirectory(prefix="scaprin-document-") as temporary:
                 self.convert(Path(temporary), int(length))
         finally:
             WORKERS.release()
@@ -43,7 +44,7 @@ class Converter(BaseHTTPRequestHandler):
         profile = directory / "profile"
         (profile / "user").mkdir(parents=True)
         (profile / "user/registrymodifications.xcu").write_text(MACRO_POLICY)
-        source = directory / ("slides." + self.path[1:])
+        source = directory / ("document." + self.path[1:])
         with source.open("wb") as output:
             remaining = length
             while remaining:
@@ -55,7 +56,7 @@ class Converter(BaseHTTPRequestHandler):
                 remaining -= len(block)
         process = subprocess.Popen(
             ["soffice", f"-env:UserInstallation={profile.as_uri()}", "--headless", "--nologo",
-             "--nodefault", "--norestore", "--convert-to", "pdf:impress_pdf_Export",
+             "--nodefault", "--norestore", "--convert-to", f"pdf:{PDF_FILTERS[self.path]}",
              "--outdir", str(directory), str(source)],
             cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True,
@@ -70,7 +71,7 @@ class Converter(BaseHTTPRequestHandler):
             process.wait()
             self.send_error(422)
             return
-        pdf = directory / "slides.pdf"
+        pdf = directory / "document.pdf"
         if code or not pdf.is_file() or not 1 <= pdf.stat().st_size <= MAX_OUTPUT:
             self.send_error(422)
             return

@@ -55,11 +55,10 @@ export default function Station() {
     if (requested) {
       busy.current = true;
       void (async () => {
-        const file = localDocument(requested.id)?.file;
-        if (!file) return;
-        const bytes = await file.arrayBuffer();
+        const source = localDocument(requested.id);
+        if (!source) return;
         await api(`jobs/${requested.id}/action`, key, { action: 'download' });
-        await bridge.save(file.name, bytes);
+        for (const file of source.files) await bridge.save(file.name, await file.arrayBuffer());
       })().catch(() => {}).finally(() => { busy.current = false; });
       return;
     }

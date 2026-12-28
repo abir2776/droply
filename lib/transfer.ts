@@ -18,12 +18,12 @@ export function fileMeta(file: File): FileMeta {
   return { name: file.name, path: file.webkitRelativePath || file.name, size: file.size, type: file.type || 'application/octet-stream' };
 }
 
-export function selectionError(files: File[]): string | null {
+export function selectionError(files: File[], manifest = files.map(fileMeta)): string | null {
   if (!files.length) return 'Choose at least one file.';
   if (files.length > MAX_FILES) return `Choose up to ${MAX_FILES} files, or ZIP the project first.`;
   if (files.some(f => f.size > MAX_FILE_BYTES)) return 'Each file can be up to 256 MB. Split larger files before sending.';
   if (files.reduce((n, f) => n + f.size, 0) > MAX_BATCH_BYTES) return 'Choose up to 512 MB in each batch.';
-  if (!validateManifest(files.map(fileMeta))) return 'Duplicate or unsupported file paths. Rename files, or ZIP your project first.';
+  if (!validateManifest(manifest)) return 'Duplicate or unsupported file paths. Rename files, or ZIP your project first.';
   return null;
 }
 
@@ -76,15 +76,19 @@ export class FileTransport {
       else if (this.channel.bufferedAmount <= this.channel.bufferedAmountLowThreshold) low();
     });
   }
-  async send(files: File[]) {
+  async send(files: File[], numberedPaths = false) {
     if (this.receiver || this.isBusy) throw new Error('A transfer is already in progress.');
-    const invalid = selectionError(files);
+    const manifest = files.map((file, index) => {
+      const entry = fileMeta(file);
+      return numberedPaths ? { ...entry, path: `${index + 1}/${entry.name}` } : entry;
+    });
+    const invalid = selectionError(files, manifest);
     if (invalid) throw new Error(invalid);
     this.busy = true;
     const total = files.reduce((n, f) => n + f.size, 0);
     let sent = 0;
     try {
-      const response = await this.request('decision', { type: 'offer', files: files.map(fileMeta) });
+      const response = await this.request('decision', { type: 'offer', files: manifest });
       if (!response.accept) throw new Error('The receiver declined the files.');
       for (let index = 0; index < files.length; index++) {
         const file = files[index];

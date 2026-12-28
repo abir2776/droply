@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowRight, QrCode } from 'lucide-react';
+import { ArrowRight, Building2, Mail, Pencil, Phone, Printer, QrCode, Store, UserRound } from 'lucide-react';
 import { asciiDigits, useLanguage } from '../lib/language';
 import { api, money, type Account, type Profile } from '../lib/print-client';
 import { deviceLocation, type Coordinates } from '../lib/location';
@@ -34,8 +34,8 @@ export function AccountForm({ account, mode, setMode, submit, busy }: {
   </section>;
 }
 
-export function GoogleLink({ children }: { children: string }) {
-  return <a className="secondary full" href="/api/account/google" onClick={() => {
+export function GoogleLink({ children, full = true }: { children: string; full?: boolean }) {
+  return <a className={full ? 'secondary full' : 'secondary'} href="/api/account/google" onClick={() => {
     sessionStorage.setItem('scaprin-google-return', location.hash || 'dashboard');
   }}>{children}</a>;
 }
@@ -78,8 +78,8 @@ export function ProfileForm({ profile, submit, busy, cancel, initialLocation, lo
       setLocating(false);
     }
   }
-  return <section className="setup-card">
-    <h2>{profile ? t("Counter profile") : t("Set up your print counter")}</h2>
+  return <section className={profile ? 'setup-card profile-editor' : 'setup-card'}>
+    <h2>{profile ? t("Edit profile") : t("Set up your print counter")}</h2>
     <form onSubmit={async event => {
       event.preventDefault();
       const position = kind === 'shop' && !profile?.locationSaved
@@ -115,30 +115,51 @@ export function ProfileForm({ profile, submit, busy, cancel, initialLocation, lo
   </section>;
 }
 
-export function ProfileSummary({ profile, email, edit, busy }: {
+export function ProfileSummary({ profile, email, google, edit, busy }: {
   profile: Profile;
   email: string;
+  google: boolean;
   edit: () => void;
   busy: boolean;
 }) {
   const { language, t } = useLanguage();
-  const details = [
-    [profile.kind === 'shop' ? 'Shop name' : 'Office name', profile.name],
-    ['Counter type', t(profile.kind === 'shop' ? 'Print shop' : 'Private office')],
-    ['Operator name', profile.operator],
-    ['Phone number', profile.phone],
-    ['Email', email],
-    ['Shop code', profile.code],
+  const CounterIcon = profile.kind === 'shop' ? Store : Building2;
+  const defaults = [
     ['Paper size', t(profile.paper)],
     ['Default sides', t(profile.sides === 'single' ? 'Single sided' : 'Double sided')],
     ['Default colour', t(profile.defaultColour === 'bw' ? 'Black & white' : 'Colour')],
-    ['B&W / page (৳)', money(profile.bw, language)],
-    ['Colour / page (৳)', money(profile.colour, language)],
   ];
-  return <section className="profile-summary setup-card">
-    <h2>{t('Counter profile')}</h2>
-    <dl>{details.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}</dl>
-    <button className="primary" type="button" disabled={busy} onClick={edit}>{t('Edit profile')}</button>
+  return <section className="profile-summary" aria-label={t('Counter profile')}>
+    <header className="profile-hero">
+      <div className="profile-identity">
+        <span className="profile-counter-icon"><CounterIcon aria-hidden="true" size={26} /></span>
+        <div><h2>{profile.name}</h2><p>{t(profile.kind === 'shop' ? 'Print shop' : 'Private office')}</p></div>
+      </div>
+      <div className="profile-hero-actions">
+        <div className="profile-code"><QrCode aria-hidden="true" size={20} /><div><span>{t('Shop code')}</span><strong>{profile.code}</strong></div></div>
+        <button className="primary" type="button" disabled={busy} onClick={edit}><Pencil size={16} />{t('Edit profile')}</button>
+      </div>
+    </header>
+    <div className="profile-grid">
+      <section className="profile-card">
+        <h3>{t('Contact details')}</h3>
+        <dl className="profile-contacts">
+          <div><UserRound aria-hidden="true" size={18} /><dt>{t('Operator name')}</dt><dd>{profile.operator}</dd></div>
+          <div><Phone aria-hidden="true" size={18} /><dt>{t('Phone number')}</dt><dd><a href={`tel:${profile.phone}`}>{profile.phone}</a></dd></div>
+          {email && <div><Mail aria-hidden="true" size={18} /><dt>{t('Email')}</dt><dd>{email}</dd></div>}
+        </dl>
+        {google && <div className="profile-account"><GoogleLink full={false}>{t('Link a Google account')}</GoogleLink></div>}
+      </section>
+      <section className="profile-card">
+        <h3><Printer aria-hidden="true" size={18} />{t('Print defaults')}</h3>
+        <dl className="profile-defaults">{defaults.map(([label, value]) => <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>)}</dl>
+        <h3 className="profile-pricing-heading">{t('Price per printed page')}</h3>
+        <dl className="profile-prices">
+          <div><dt>{t('Black & white')}</dt><dd>{money(profile.bw, language)}</dd></div>
+          <div><dt>{t('Colour')}</dt><dd>{money(profile.colour, language)}</dd></div>
+        </dl>
+      </section>
+    </div>
   </section>;
 }
 

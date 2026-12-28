@@ -1,9 +1,5 @@
 import { localDocument } from './local-document';
-import { pageNumbers, type Job } from './print-client';
-
-const sizes: Record<string, [number, number]> = {
-  A4: [210, 297], A3: [297, 420], Letter: [215.9, 279.4], Legal: [215.9, 355.6],
-};
+import { pageNumbers, paperDimensions, type Job } from './print-client';
 
 type ImageResource = { mime: string; data: string };
 export type PrintOutput = {
@@ -32,8 +28,8 @@ export async function preparePrintOutput(job: Job, signal: AbortSignal): Promise
   if (!source || !job.received || !job.pages) throw new Error('The file needs to reach this dashboard before it can print.');
   const pages = pageNumbers(job.settings.range, source.pages);
   if (!pages.length) throw new Error('This request has no printable pages.');
-  const paper = Object.hasOwn(sizes, job.paper) ? job.paper : 'A4';
-  const [width, height] = sizes[paper];
+  const paper = Object.hasOwn(paperDimensions, job.paper) ? job.paper : 'A4';
+  const [width, height] = paperDimensions[paper];
   const grayscale = job.settings.colour === 'bw' ? ' grayscale' : '';
   const images: ImageResource[] = [];
   const templates: string[] = [];

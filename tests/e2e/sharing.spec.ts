@@ -315,18 +315,21 @@ test('oversized selections and drops are rejected before any request; valid file
       element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
     });
     await expect(peers.customer.locator('.alert[role=alert]')).toContainText('Maximum file size is 20 MB');
-    await expect(peers.customer.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled();
+    await expect(peers.customer.getByRole('button', { name: 'Continue', exact: true })).toBeEnabled();
+    await expect(peers.customer.getByRole('button', { name: 'Remove valid.png' })).toBeVisible();
     expect(posts).toEqual([]);
+    await peers.customer.getByRole('button', { name: 'Remove valid.png' }).click();
     await upload(peers.customer, peers.png);
     await expect(peers.operator.locator('.paper-stage img')).toBeVisible();
   } finally { await peers.close(); }
 });
 
-function pdfFixture(extraBytes = 0) {
+function pdfFixture(extraBytes = 0, paint = false) {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>'];
   for (let i = 0; i < 2; i++) {
-    const bytes = i === 1 ? extraBytes : 0;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents ${i * 2 + 4} 0 R >>`, `<< /Length ${bytes} >>\nstream\n${' '.repeat(bytes)}\nendstream`);
+    const marks = paint ? `${i ? '0 0 1' : '0 1 0'} rg 0 0 200 300 re f` : '';
+    const content = marks + ' '.repeat(i === 1 ? extraBytes : 0);
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> /Contents ${i * 2 + 4} 0 R >>`, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
   }
   let pdf = '%PDF-1.4\n'; const offsets = [0];
   for (const [i, object] of objects.entries()) { offsets.push(Buffer.byteLength(pdf)); pdf += `${i + 1} 0 obj\n${object}\nendobj\n`; }
@@ -645,6 +648,11 @@ test('shop owners can review and update their profile and filter completed print
     const profile = peers.operator.locator('.profile-summary');
     await expect(profile.getByText(peers.code, { exact: true })).toBeVisible();
     await expect(profile.getByText('Shop Operator', { exact: true })).toBeVisible();
+    await expect(profile.getByRole('heading', { name: 'Contact details' })).toBeVisible();
+    await expect(profile.getByRole('heading', { name: 'Print defaults' })).toBeVisible();
+    await peers.operator.setViewportSize({ width: 320, height: 640 });
+    await expect.poll(() => peers.operator.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await peers.operator.setViewportSize({ width: 1280, height: 720 });
     await profile.getByRole('button', { name: 'Edit profile' }).click();
     await peers.operator.getByLabel('Operator name').fill('Updated Operator');
     await peers.operator.getByLabel('B&W / page (৳)', { exact: true }).fill('4.50');
@@ -705,6 +713,7 @@ test('nearby shops expose their QR and the customer can submit multiple A3 files
     await expect(peers.customer.getByText('This size printer is not available.')).toBeVisible();
     await peers.customer.getByLabel('Paper size').selectOption('A3');
     await peers.customer.getByLabel('Choose print file').setInputFiles(['Front.png', 'Back.png'].map(name => ({ name, mimeType: 'image/png', buffer: peers.png })));
+    await expect(peers.customer.getByRole('button', { name: 'Print separately' })).toHaveAttribute('aria-pressed', 'true');
     await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
     await peers.customer.getByRole('button', { name: 'Send files to shop' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Track your files' })).toBeVisible();
@@ -712,5 +721,46 @@ test('nearby shops expose their QR and the customer can submit multiple A3 files
     await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
     await expect.poll(() => peers.prints.length).toBe(1);
     expect(peers.prints[0].paper).toBe('A3');
+  } finally { await peers.close(); }
+});
+
+test('customer fits every page of multiple files on one physical sheet per copy', async ({ browser }) => {
+  const peers = await openCounter(browser, false, false);
+  try {
+    await peers.operator.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(peers.operator.getByText('Available paper sizes · A4, A3')).toBeVisible();
+    await peers.customer.setViewportSize({ width: 390, height: 844 });
+    await peers.customer.getByLabel('Paper size').selectOption('A3');
+    const red = await sharp({ create: { width: 200, height: 300, channels: 3, background: '#ff0000' } }).png().toBuffer();
+    const upload = peers.customer.getByLabel('Choose print file');
+    await upload.setInputFiles({ name: 'Cover.png', mimeType: 'image/png', buffer: red });
+    await upload.setInputFiles({ name: 'Pages.pdf', mimeType: 'application/pdf', buffer: pdfFixture(0, true) });
+    await expect(peers.customer.locator('.upload-list li')).toHaveCount(2);
+    await peers.customer.getByRole('button', { name: 'Together on one sheet' }).click();
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(peers.customer.getByText('Files received by the shop.')).toBeVisible();
+    await peers.customer.getByRole('button', { name: 'Colour', exact: true }).click();
+    await peers.customer.getByLabel('Copies', { exact: true }).fill('2');
+    await expect(peers.customer.locator('.cost-row strong')).toHaveText('৳20');
+    await peers.customer.getByRole('button', { name: 'Send to shop', exact: true }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Waiting for approval' })).toBeVisible();
+    await expect(peers.operator.locator('.queue-item')).toHaveCount(1);
+    await expect(peers.operator.getByText('Together on one sheet')).toBeVisible();
+    await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    const [print] = peers.prints;
+    expect(print).toMatchObject({ paper: 'A3', sides: 'single', colour: 'colour', sheetCount: 2 });
+    expect(print.images).toHaveLength(1);
+    expect(print.html.match(/class="print-sheet"/g)).toHaveLength(2);
+    const { data, info } = await sharp(Buffer.from(print.images[0].data, 'base64')).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const pixel = (x: number, y: number) => {
+      const offset = (Math.floor(y * info.height) * info.width + Math.floor(x * info.width)) * info.channels;
+      return [...data.subarray(offset, offset + 3)];
+    };
+    expect(pixel(.25, .25)).toEqual([255, 0, 0]);
+    expect(pixel(.75, .25)).toEqual([0, 255, 0]);
+    expect(pixel(.25, .75)).toEqual([0, 0, 255]);
+    await peers.finishPrint();
+    await expect(peers.customer.getByRole('heading', { name: 'Ready to collect' })).toBeVisible();
   } finally { await peers.close(); }
 });

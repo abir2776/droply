@@ -1,15 +1,16 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { api, type Job, type Shop } from './print-client';
+import { api, jobFiles, samePrintFile, type Job, type Shop } from './print-client';
 import { FileTransport } from './transfer';
 import { forgetAllDocuments, forgetDocument, localDocument, prepareDocument, rememberDocument, type LocalDocument } from './local-document';
 import { printFileError } from './print-limits.mjs';
+import { prepareCombinedSheet } from './combined-sheet';
 
-type Peer = { attempt: number; pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
+type Peer = { attempt: number; pc: RTCPeerConnection; abort: AbortController; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
 const connectionError = 'Could not connect to the shop over the Internet. Keep both tabs open, check both devices are online, and retry.';
-export function usePrintTransfer(owned: Shop | null, sending: Job[], files: ReadonlyMap<string, File>, jobs: Job[], accountEmail?: string | null, receiverToken?: string) {
+export function usePrintTransfer(owned: Shop | null, sending: Job[], files: ReadonlyMap<string, File[]>, jobs: Job[], accountEmail?: string | null, receiverToken?: string) {
   const latest = useRef({ owned, sending, files, jobs }); latest.current = { owned, sending, files, jobs };
   const peers = useRef(new Map<string, Peer>());
   const sync = useRef<() => void>(() => {});
@@ -28,7 +29,7 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
     };
     const clear = (id: string) => {
       const peer = peers.current.get(id);
-      if (peer) { clearTimeout(peer.timer); peer.transport?.dispose(); peer.pc.onconnectionstatechange = null; peer.pc.close(); peers.current.delete(id); }
+      if (peer) { clearTimeout(peer.timer); peer.abort.abort(); peer.transport?.dispose(); peer.pc.onconnectionstatechange = null; peer.pc.close(); peers.current.delete(id); }
     };
     const fail = (id: string, error: string) => { clear(id); setState(id, error); };
     const syncJobs = () => {
@@ -75,7 +76,7 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
         clear(id);
         setState(id, 'Connecting over the Internet…');
         const pc = new RTCPeerConnection(config);
-        const connection: Peer = { attempt, pc, candidates: [], signaling: Promise.resolve() };
+        const connection: Peer = { attempt, pc, abort: new AbortController(), candidates: [], signaling: Promise.resolve() };
         peer = connection;
         peers.current.set(id, connection);
         const attach = (channel: RTCDataChannel) => {
@@ -83,17 +84,28 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
             if (peers.current.get(id) !== connection) return;
             clearTimeout(connection.timer);
             let lastProgress = '';
+            const expected = jobFiles(context.item);
+            const combined = expected.length > 1;
+            const originals: File[] = [];
             const transport = new FileTransport(channel, {
               offer: files => {
-                const invalid = files.length !== 1 || files[0].name !== context.item.name || files[0].size !== context.item.size || printFileError(files[0]);
-                if (invalid) { transport.accept(false); fail(id, 'Unsupported file or file exceeds the 20 MB maximum.'); } else transport.accept(true);
+                const matches = files.length === expected.length && files.every((file, index) => samePrintFile(file, expected[index]) && !printFileError(file));
+                transport.accept(matches);
+                if (!matches) fail(id, 'The files do not match this print request.');
               },
               received: received => {
                 URL.revokeObjectURL(received.url);
+                originals.push(new File([received.blob], received.name, { type: received.type }));
+                if (originals.length !== expected.length) return;
+                const files = originals.splice(0);
+                if (combined) setState(id, 'Preparing the combined sheet…');
                 void (async () => {
                   let document: LocalDocument;
                   try {
-                    document = await prepareDocument(new File([received.blob], received.name, { type: received.type }), { id, secret: context.secret });
+                    const receiver = { id, secret: context.secret, signal: connection.abort.signal };
+                    document = combined
+                      ? await prepareCombinedSheet(files, context.item.paper, receiver)
+                      : await prepareDocument(files[0], receiver);
                     if (context.item.pages !== null && document.pages !== context.item.pages) {
                       document.dispose();
                       throw new Error('Page count differs between devices. Choose a fresh copy of the document.');
@@ -129,11 +141,14 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
             }, context.receiver);
             connection.transport = transport;
             if (!context.receiver) {
-              const file = latest.current.files.get(id);
-              if (!file || file.name !== context.item.name || file.size !== context.item.size) { setState(id, 'Select the same document again to transfer it to the shop.'); return; }
-              const invalid = printFileError(file);
+              const files = latest.current.files.get(id);
+              if (!files || files.length !== expected.length || !files.every((file, index) => samePrintFile(file, expected[index]))) {
+                setState(id, combined ? 'Select the same files again to transfer them to the shop.' : 'Select the same document again to transfer it to the shop.');
+                return;
+              }
+              const invalid = files.map(printFileError).find(Boolean);
               if (invalid) { fail(id, invalid); return; }
-              void transport.send([file]).catch(error => { if (peers.current.get(id) === peer) fail(id, error.message); });
+              void transport.send(files, combined).catch(error => { if (peers.current.get(id) === peer) fail(id, error.message); });
             }
           };
           channel.onclose = () => { if (peers.current.get(id) === peer) fail(id, localDocument(id) ? 'File received on this device.' : 'Transfer connection closed. Retry with both tabs open.'); };

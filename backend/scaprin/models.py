@@ -68,6 +68,7 @@ class Job(models.Model):
     request_key = models.UUIDField(null=True)
     name = models.CharField(max_length=160)
     size = models.PositiveIntegerField()
+    sheet_files = models.JSONField(default=list, blank=True)
     pages = models.PositiveSmallIntegerField(null=True)
     received = models.BooleanField(default=False)
     operator_approved = models.BooleanField(default=False)

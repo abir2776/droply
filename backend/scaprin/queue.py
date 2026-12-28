@@ -56,6 +56,7 @@ def info(job):
         "status": job.status, "dispatchState": job.dispatch_state, "canRetryPrint": job.status == "printing" and retryable(job, timezone.now()), "allowEdit": job.allow_edit, "total": float(job.total),
         "settings": job.settings, "paper": job.paper, "created": int(job.created.timestamp() * 1000),
         "operatorApproved": job.operator_approved, "downloadRequested": job.download_requested,
+        "sheetFiles": job.sheet_files,
     }
 
 
@@ -405,7 +406,7 @@ def shop_jobs(request, code):
     if not counter.is_open:
         raise ApiError(409, "This counter is closed. Ask the operator to reopen it.")
     limit(request, "draft", 30)
-    data = payload(request)
+    data = payload(request, maximum=8192)
     item, status = make_draft(counter, data, request.user, now)
     return public_job_response(item, status)
 
@@ -425,21 +426,35 @@ def shop_batch(request, code):
     now = timezone.now()
     result = []
     for entry in files:
-        job, _ = make_draft(counter, {**entry, "paper": data.get("paper", counter.paper)}, request.user, now)
+        job, _ = make_draft(counter, {**entry, "paper": data.get("paper", counter.paper)}, request.user, now, allow_sheet=False)
         if any(item["id"] == job.id for item in result):
             raise ApiError(400, "Each file must have its own request key.")
         result.append({**info(job), "token": token(job)})
     return result
 
 
-def make_draft(counter, data, user, now):
-    name, size, pages = data.get("name"), data.get("size"), data.get("pages")
+def file_details(data):
+    name, size = data.get("name"), data.get("size")
     if not isinstance(name, str) or len(name) > 160 or not JOB_NAME.fullmatch(name) or re.search(r"[\ud800-\udfff]", name):
         raise ApiError(400, "Choose a PDF, Word, PowerPoint or image file with a valid filename.")
     if type(size) is not int or not 1 <= size <= 20 * 1024 * 1024:
         raise ApiError(413, "File is too large. Maximum file size is 20 MB.")
-    if not valid_pages(pages) and not (pages is None and name.lower().endswith((".pdf", ".ppt", ".pptx"))):
-        raise ApiError(400, "Choose a document with 1 to 100 pages.")
+    return {"name": name, "size": size}
+
+
+def make_draft(counter, data, user, now, allow_sheet=True):
+    sheet_files = []
+    if "sheetFiles" in data:
+        files = data["sheetFiles"]
+        if not allow_sheet or not isinstance(files, list) or not 2 <= len(files) <= 8 or any(not isinstance(file, dict) for file in files):
+            raise ApiError(400, "Choose between 2 and 8 files.")
+        sheet_files = [file_details(file) for file in files]
+        name, size, pages = sheet_files[0]["name"], sum(file["size"] for file in sheet_files), 1
+    else:
+        file = file_details(data)
+        name, size, pages = file["name"], file["size"], data.get("pages")
+        if not valid_pages(pages) and not (pages is None and name.lower().endswith((".pdf", ".ppt", ".pptx"))):
+            raise ApiError(400, "Choose a document with 1 to 100 pages.")
     paper = data.get("paper", counter.paper)
     if paper not in PAPER:
         raise ApiError(400, "Choose a paper size.")
@@ -453,7 +468,7 @@ def make_draft(counter, data, user, now):
             raise ApiError(400, "Invalid print request.") from None
         prior = Job.objects.filter(counter=counter, request_key=key).first()
         if prior:
-            if prior.status != "draft" or prior.expires <= now or prior.name != name or prior.size != size or prior.paper != paper or (pages is not None and prior.pages != pages) or prior.submitter_id != submitter_id:
+            if prior.status != "draft" or prior.expires <= now or prior.name != name or prior.size != size or prior.paper != paper or (pages is not None and prior.pages != pages) or prior.submitter_id != submitter_id or prior.sheet_files != sheet_files:
                 raise ApiError(409, "This request can no longer be opened. Try again.")
             return prior, 200
     require_size(counter, paper)
@@ -463,8 +478,8 @@ def make_draft(counter, data, user, now):
     counter.save(update_fields=["sequence"])
     item = Job.objects.create(
         counter=counter, submitter_id=submitter_id, number=counter.sequence, request_key=key,
-        name=name, size=size, pages=pages, expires=now + timedelta(minutes=15), paper=paper,
-        settings={"colour": counter.default_colour, "sides": counter.sides, "range": "all", "copies": 1},
+        name=name, size=size, pages=pages, sheet_files=sheet_files, expires=now + timedelta(minutes=15), paper=paper,
+        settings={"colour": counter.default_colour, "sides": "single" if sheet_files else counter.sides, "range": "all", "copies": 1},
     )
     return item, 201
 
@@ -493,6 +508,8 @@ def submit_job(job, data, now):
     colour, sides, copies, page_range, allow_edit = (data.get(key) for key in ("colour", "sides", "copies", "range", "allowEdit"))
     if colour not in COLOURS or sides not in SIDES or type(copies) is not int or not 1 <= copies <= 20 or type(allow_edit) is not bool:
         raise ApiError(400, "Check the print settings. Copies must be between 1 and 20.")
+    if job.sheet_files and (sides != "single" or page_range != "all"):
+        raise ApiError(400, "A combined sheet prints on one side with all pages included.")
     pages = selected_pages(page_range, job.pages) * copies
     if pages > 200:
         raise ApiError(400, "Use at most 200 printed pages including copies.")
