@@ -488,6 +488,19 @@ export default function Home() {
   const batchInSettings = batch.length > 0 && !batchSent && batch.every(item => item.status === 'draft');
   const step = batch.length ? batchInSettings ? 2 : 3 : !job ? 1 : job.status === 'draft' ? 2 : 3;
   const showUpload = role === 'customer' && shop && !job && !batch.length;
+  useEffect(() => {
+    if (!showUpload || !shop) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const current = await api<Shop>(`shops/${shop.code}`);
+        if (!stopped) setShop(previous => previous?.code === current.code ? current : previous);
+      } catch { /* The customer's next action will surface any connection error. */ }
+      if (!stopped) timer = setTimeout(poll, 5000);
+    };
+    timer = setTimeout(poll, 5000);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [!!showUpload, shop?.code]);
   const errorAlert = error && <div className="alert" role="alert"><span>{errorText(error)}</span><button aria-label={t("Dismiss error")} className="icon-button" onClick={() => setError('')}><X size={16} /></button></div>;
 
   const roleSwitchDisabled = !loaded || !!uploadPhase;
@@ -616,7 +629,7 @@ export default function Home() {
             <button className="secondary" type="button" disabled={roleSwitchDisabled || busy} onClick={() => openAuth('login')}>{t("Log in")}</button>
             <button className="primary" type="button" disabled={roleSwitchDisabled || busy} onClick={() => openAuth('register')}>{t("Register")}</button>
           </>)}
-          {role === 'customer' && !shop && !returnShop && <button className="secondary" type="button" onClick={() => openAuth('login')}>{t('For shop owners')}</button>}
+          {loaded && role === 'customer' && !shop && !code && !returnShop && <button className="secondary" type="button" onClick={() => openAuth('login')}>{t('For shop owners')}</button>}
         </div>
       </div>
     </header>
@@ -771,7 +784,7 @@ export default function Home() {
           ? 'Windows has not confirmed completion. Check the printer queue before trying again.'
           : 'The customer will see Ready to collect when Windows reports that printing is complete.')}</p>
       {picked.canRetryPrint && <button className="secondary full" disabled={busy || !picked.received || (owned.stationPaired ? !owned.paperSizes.includes(picked.paper) : !printer || !localDocument(picked.id))} onClick={() => void shopAction(picked, 'retry')}>{t("Print again")}</button>}
-    </>}<p className="fine-print"><ShieldCheck size={15} /> {t("The download button follows the customer’s permission. Delete saved copies after printing.")}</p></div></div></div> : picked ? <p className="soft-note">{t("Serial number {code}", { code: picked.code })} · {t(labels[picked.status])}</p> : null}</section></div>}</>)}
+    </>}<p className="fine-print"><ShieldCheck size={15} /> {t("The download button follows the customer’s permission. Delete saved copies after printing.")}</p></div></div></div> : picked ? <p className="soft-note closed-request"><strong>{t("Serial number {code}", { code: picked.code })}</strong> · {t(labels[picked.status])}</p> : null}</section></div>}</>)}
     </div>
   </main><footer><span className="footer-brand">{brandName}</span><span>{t("Scan to Print")}</span><span><LockKeyhole size={12} /> {t("Your permission is part of the process.")}</span></footer>{scanner && <QrScanner
     onClose={() => { setScanner(false); scanButton.current?.focus(); }}

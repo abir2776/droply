@@ -8,8 +8,10 @@ import { BarcodeFormat, BinaryBitmap, DecodeHintType, HybridBinarizer, MultiForm
 
 async function register(page: Page, email = `operator-${randomBytes(7).toString('hex')}@example.com`) {
   const owners = page.getByRole('button', { name: 'For shop owners', exact: true });
+  const register = page.getByRole('button', { name: 'Register', exact: true }).first();
+  await expect(owners.or(register).first()).toBeVisible();
   if (await owners.isVisible()) await owners.click();
-  await page.getByRole('button', { name: 'Register', exact: true }).first().click();
+  await register.click();
   await page.getByLabel('Email', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill('Scaprin-test-4x9&password');
   await page.locator('form').getByRole('button', { name: 'Register', exact: true }).click();
@@ -163,7 +165,7 @@ test('customer sends a print-only file, operator approves and prints, completion
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect', exact: true })).toBeVisible();
     await expect(peers.customer.locator('.collection-code strong')).toHaveText(job.code);
     await queueEntry.click();
-    await expect(peers.operator.locator('.workspace-empty').getByText(`Serial number ${job.code}`, { exact: true })).toBeVisible();
+    await expect(peers.operator.locator('.closed-request').getByText(`Serial number ${job.code}`, { exact: true })).toBeVisible();
     await expect(peers.operator.locator('.print-sheet')).toHaveCount(0);
     await peers.customer.getByRole('button', { name: 'Print another file' }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
@@ -387,7 +389,7 @@ test('PDF settings open while the shop PDF worker is stalled and a retry confirm
     const workerRequest = peers.operator.waitForResponse(response => response.url().endsWith('/pdf.worker.min.mjs'));
     await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Make it your print.' })).toBeVisible();
-    await expect(peers.customer.getByText('Waiting for the shop to count PDF pages')).toBeVisible();
+    await expect(peers.customer.getByText('Waiting for the shop to count pages')).toBeVisible();
     await expect(peers.customer.getByRole('button', { name: 'Send to shop' })).toBeDisabled();
     await peers.customer.getByLabel('Copies').fill('3');
     await workerRequest;
