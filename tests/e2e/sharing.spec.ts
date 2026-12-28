@@ -632,6 +632,7 @@ test('back returns to upload and a pending request can be replaced', async ({ br
     await peers.customer.getByRole('button', { name: 'Back to upload', exact: true }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
     await expect(peers.customer.getByText('first.png', { exact: true })).toBeVisible();
+    await peers.customer.getByRole('button', { name: 'Remove first.png', exact: true }).click();
     const first = await upload(peers.customer, peers.png);
     await peers.customer.getByRole('button', { name: 'Change file', exact: true }).click();
     await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
