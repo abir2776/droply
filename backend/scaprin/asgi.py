@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from .http import ApiError
 from .models import Job
-from .queue import ACTIVE, JOB_ID, automatic, job_role, purge_expired
+from .queue import ACTIVE, JOB_ID, job_role, purge_expired, station_receives
 
 logger = logging.getLogger(__name__)
 sio = socketio.AsyncServer(
@@ -49,8 +49,8 @@ def authorize(session_key, job_id, secret):
         request = HttpRequest()
         request.session = SessionStore(session_key=session_key)
         role = job_role(job, get_user(request), secret)
-        if role == "shop" and automatic(job.counter):
-            raise ApiError(409, "Automatic printing is receiving this file.")
+        if role == "shop" and station_receives(job.counter):
+            raise ApiError(409, "Scaprin Print is receiving this file.")
         return "shop" if role == "station" else role
     finally:
         close_old_connections()

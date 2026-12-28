@@ -1,10 +1,12 @@
 export type Account = { email: string | null; csrf: string; google: boolean; printerGuideSeen: boolean };
-export type Shop = { code: string; name: string; bw: number; colour: number; open: boolean; kind: 'shop' | 'office'; paper: string; defaultColour: PrintSettings['colour']; sides: PrintSettings['sides'] };
-export type Profile = Shop & { operator: string; phone: string; autoPrint: boolean };
+export const paperSizes = ['A4', 'A3', 'Letter', 'Legal'];
+export const shopLink = (origin: string, code: string) => `${origin}/#shop=${code}`;
+export type Shop = { code: string; name: string; bw: number; colour: number; open: boolean; kind: 'shop' | 'office'; paper: string; paperSizes: string[]; defaultColour: PrintSettings['colour']; sides: PrintSettings['sides'] };
+export type Profile = Shop & { operator: string; phone: string; autoPrint: boolean; autoPageLimit: number; stationPaired: boolean; stationOnline: boolean; printerSizes: string[]; locationSaved: boolean };
 export type ProfileState = { counter: Profile | null; offices: Shop[] };
 export type PrintSettings = { colour: 'bw' | 'colour'; sides: 'single' | 'double'; range: string; copies: number };
 export type Dispatch = { id: string; token: string };
-export type Job = { dispatchState?: 'queued' | 'finished' | 'failed' | 'unconfirmed' | ''; dispatch?: Dispatch; canRetryPrint?: boolean; id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; paper: string; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; token?: string };
+export type Job = { dispatchState?: 'queued' | 'finished' | 'failed' | 'unconfirmed' | ''; dispatch?: Dispatch; canRetryPrint?: boolean; id: string; code: string; shopCode: string; name: string; size: number; pages: number | null; paper: string; received: boolean; fileError?: string; status: 'draft' | 'pending' | 'printing' | 'ready' | 'rejected' | 'cancelled' | 'expired'; allowEdit: boolean; total: number; settings: PrintSettings; created: number; token?: string; operatorApproved?: boolean; downloadRequested?: boolean };
 export const labels: Record<Job['status'], string> = { draft: 'Choose print settings', pending: 'Needs approval', printing: 'Printing', ready: 'Ready to collect', rejected: 'Rejected', cancelled: 'Cancelled', expired: 'Expired' };
 export const money = (value: number, language: 'en' | 'bn' = 'en') => `৳${value.toLocaleString(language === 'bn' ? 'bn-BD' : 'en-BD', { maximumFractionDigits: 2 })}`;
 
@@ -59,6 +61,21 @@ async function request<T>(url: string, secret?: string, data?: object, method = 
 
 export function api<T>(url: string, secret?: string, data?: object) {
   return request<T>(`/api/print/${url}`, secret, data);
+}
+
+export async function presentationPdf(file: File, jobId: string, secret: string | undefined, signal: AbortSignal) {
+  if (!csrfToken) await account();
+  const data = new FormData();
+  data.set('file', file);
+  const response = await fetch(`/api/print/jobs/${jobId}/presentation`, {
+    method: 'POST', body: data, signal,
+    headers: { 'X-CSRFToken': csrfToken, ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(result?.error || 'PowerPoint conversion is unavailable. Try a PDF export.');
+  }
+  return response.blob();
 }
 
 export function pageNumbers(range: string, count: number) {

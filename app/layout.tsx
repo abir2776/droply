@@ -5,7 +5,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: brandTitle,
-  description: 'Scan your print shop QR, transfer a document between devices, choose print settings and track approval. No server document storage.',
+  description: 'Scan your print shop QR, transfer a document between devices, choose print settings and track approval.',
   applicationName: brandName,
   icons: { icon: { url: brandIcon, type: 'image/png', sizes: '128x128' } },
 };

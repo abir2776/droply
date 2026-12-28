@@ -9,8 +9,8 @@ import { printFileError } from './print-limits.mjs';
 type Peer = { attempt: number; pc: RTCPeerConnection; transport?: FileTransport; candidates: RTCIceCandidateInit[]; signaling: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
 const connectionError = 'Could not connect to the shop over the Internet. Keep both tabs open, check both devices are online, and retry.';
-export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File | null, jobs: Job[], accountEmail?: string | null, receiverToken?: string) {
-  const latest = useRef({ owned, job, file, jobs }); latest.current = { owned, job, file, jobs };
+export function usePrintTransfer(owned: Shop | null, sending: Job[], files: ReadonlyMap<string, File>, jobs: Job[], accountEmail?: string | null, receiverToken?: string) {
+  const latest = useRef({ owned, sending, files, jobs }); latest.current = { owned, sending, files, jobs };
   const peers = useRef(new Map<string, Peer>());
   const sync = useRef<() => void>(() => {});
   const retry = useRef<(id: string) => void>(() => {});
@@ -21,8 +21,9 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
     const joined = new Map<string, symbol>();
     const receivedIds = new Set<string>();
     const current = (id: string) => {
-      const { owned, job, jobs } = latest.current;
-      if (job?.id === id) return { item: job, secret: job.token!, receiver: false };
+      const { owned, sending, jobs } = latest.current;
+      const job = sending.find(item => item.id === id);
+      if (job) return { item: job, secret: job.token!, receiver: false };
       if (owned) { const item = jobs.find(item => item.id === id); if (item) return { item, secret: receiverToken, receiver: true }; }
     };
     const clear = (id: string) => {
@@ -31,8 +32,8 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
     };
     const fail = (id: string, error: string) => { clear(id); setState(id, error); };
     const syncJobs = () => {
-      const { owned, job, jobs } = latest.current;
-      const items = [...(owned ? jobs.filter(active) : []), ...(job && active(job) && !jobs.some(item => item.id === job.id) ? [job] : [])];
+      const { owned, sending, jobs } = latest.current;
+      const items = [...(owned ? jobs.filter(active) : []), ...sending.filter(active)];
       const ids = new Set(items.map(item => item.id));
       for (const id of joined.keys()) if (!ids.has(id)) { if (s.connected) s.emit('print:leave', { id }); joined.delete(id); clear(id); }
       for (const id of receivedIds) if (!ids.has(id)) { receivedIds.delete(id); forgetDocument(id); }
@@ -92,7 +93,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
                 void (async () => {
                   let document: LocalDocument;
                   try {
-                    document = await prepareDocument(new File([received.blob], received.name, { type: received.type }));
+                    document = await prepareDocument(new File([received.blob], received.name, { type: received.type }), { id, secret: context.secret });
                     if (context.item.pages !== null && document.pages !== context.item.pages) {
                       document.dispose();
                       throw new Error('Page count differs between devices. Choose a fresh copy of the document.');
@@ -128,7 +129,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
             }, context.receiver);
             connection.transport = transport;
             if (!context.receiver) {
-              const file = latest.current.file;
+              const file = latest.current.files.get(id);
               if (!file || file.name !== context.item.name || file.size !== context.item.size) { setState(id, 'Select the same document again to transfer it to the shop.'); return; }
               const invalid = printFileError(file);
               if (invalid) { fail(id, invalid); return; }
@@ -169,7 +170,7 @@ export function usePrintTransfer(owned: Shop | null, job: Job | null, file: File
     });
     return () => { clearInterval(resync); s.removeAllListeners(); s.disconnect(); for (const id of peers.current.keys()) clear(id); joined.clear(); forgetAllDocuments(); };
   }, [accountEmail, receiverToken]);
-  const key = `${owned?.code || ''}:${job?.id || ''}:${job?.status || ''}:${jobs.map(item => `${item.id}:${item.status}`).join(',')}`;
+  const key = `${owned?.code || ''}:${[...sending, ...jobs].map(item => `${item.id}:${item.status}`).join(',')}`;
   useEffect(() => { sync.current(); }, [key]);
   return { states, retry: (id: string) => retry.current(id) };
 }

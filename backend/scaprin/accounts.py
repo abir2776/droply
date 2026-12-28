@@ -133,6 +133,7 @@ def google_callback(request):
     except (GoogleAuthError, requests.RequestException, ValidationError, KeyError, ValueError, TypeError):
         return HttpResponseRedirect("/?account=google_failed")
 
+    new_account = False
     try:
         with transaction.atomic():
             identity = GoogleIdentity.objects.select_related("user").filter(subject=subject).first()
@@ -152,9 +153,10 @@ def google_callback(request):
                 user.set_unusable_password()
                 user.save(force_insert=True)
                 GoogleIdentity.objects.create(user=user, subject=subject)
+                new_account = True
     except IntegrityError:
         return HttpResponseRedirect("/?account=google_conflict")
     if not user.is_active:
         return HttpResponseRedirect("/?account=google_failed")
     login(request, user)
-    return HttpResponseRedirect("/?account=google_ok")
+    return HttpResponseRedirect("/?account=google_new" if new_account else "/?account=google_ok")

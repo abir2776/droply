@@ -9,8 +9,8 @@ export default function PrintPage() {
     <section className="setup-card">
       <LanguageSelect />
       <h1>{t("Print from your dashboard")}</h1>
-      <p>{t("Open the active request on the computer that received the file.")}</p>
-      <Link href="/?dashboard=1">{t("Go to shop dashboard")}</Link>
+      <p className="muted">{t("Open the active request on the computer that received the file.")}</p>
+      <Link className="primary full" href="/?dashboard=1">{t("Go to shop dashboard")}</Link>
     </section>
   </main>;
 }

@@ -44,10 +44,10 @@ def csrf_failure(request, reason=""):
     return JsonResponse({"error": "Your session changed. Reload the page and try again."}, status=403)
 
 
-def payload(request):
+def payload(request, maximum=4096):
     if request.content_type != "application/json":
         raise ApiError(415, "Use JSON metadata. Files transfer between devices.")
-    if len(request.body) > 4096:
+    if len(request.body) > maximum:
         raise RequestDataTooBig
     try:
         data = json.loads(request.body)

@@ -49,6 +49,10 @@ services:
       TURN_HOST: ${TURN_HOST:-}
       TURN_SECRET: ${TURN_SECRET:-}
       FORCE_TURN: ${FORCE_TURN:-false}
+      PRESENTATION_CONVERTER: http://converter:8080
+    networks:
+      - default
+      - conversion
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 10s
@@ -71,6 +75,24 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  converter:
+    build: ./converter
+    restart: unless-stopped
+    init: true
+    read_only: true
+    networks: [conversion]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 768m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=268435456,mode=1777,noexec,nosuid,nodev
+
+networks:
+  conversion:
+    internal: true
 
 volumes:
   postgres_data:

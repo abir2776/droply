@@ -23,7 +23,7 @@ SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = PUBLIC_ORIGIN.startswith("https://"
 SESSION_COOKIE_NAME = "scaprin_session"
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 14
 CSRF_FAILURE_VIEW = "scaprin.http.csrf_failure"
-DATA_UPLOAD_MAX_MEMORY_SIZE = 4096
+DATA_UPLOAD_MAX_MEMORY_SIZE = 8192
 USE_TZ = True
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 ROOT_URLCONF = "scaprin.urls"

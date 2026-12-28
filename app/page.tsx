@@ -1,26 +1,30 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowRight, Bell, Check, ChevronLeft, ChevronRight, Download, FileText, LockKeyhole, Printer, QrCode, Settings, ShieldCheck, Upload, X } from 'lucide-react';
 import { LocalPageView } from '../components/local-page';
 import { localDocument, prepareDocument, type LocalPage } from '../lib/local-document';
-import { isPdfName, printFileError } from '../lib/print-limits.mjs';
+import { isPdfName, isPresentationName, printFileError, printFileTypes } from '../lib/print-limits.mjs';
 import { usePrintTransfer } from '../lib/use-print-transfer';
 import { QrScanner } from '../components/qr-scanner';
 import { AccountForm, GoogleLink, OfficeMembers, ProfileForm, ProfileSummary } from '../components/shop-account';
 import { PrintReports } from '../components/print-reports';
 import { preparePrintOutput } from '../lib/print-output';
-import { connectStation, sendToPrinter, usePrinterConnection } from '../lib/printer-connection';
+import { pairStation, sendToPrinter, usePrinterConnection } from '../lib/printer-connection';
 import { PrinterGuide, printerDownload } from '../components/printer-guide';
 import { asciiDigits, LanguageSelect, useLanguage } from '../lib/language';
 import { brandIcon, brandName } from '../lib/brand.mjs';
-import { account, api, type Account, type Job, type Profile, type ProfileState, type Shop, labels, money, pageNumbers } from '../lib/print-client';
+import { account, api, type Account, type Job, type Profile, type ProfileState, type Shop, labels, money, pageNumbers, paperSizes, shopLink } from '../lib/print-client';
+import { NearbyShops } from '../components/nearby-shops';
+import { ShopQR } from '../components/shop-qr';
+import { deviceLocation, type Coordinates } from '../lib/location';
 
 const active = (job: Job) => ['draft', 'pending', 'printing'].includes(job.status);
+const roleLabels = { customer: 'Customer', shop: 'Shop dashboard' } as const;
+type Role = keyof typeof roleLabels;
 const dashboardViews = { queue: 'Print queue', reports: 'Print reports', profile: 'Shop profile' } as const;
 type DashboardView = keyof typeof dashboardViews;
-type DraftAttempt = { shopCode: string; file: File; requestKey: string; pages?: number | null };
+type DraftAttempt = { file: File; requestKey: string; pages?: number | null };
 function Permission({ allowed, disabled, onChange }: { allowed: boolean; disabled?: boolean; onChange: (value: boolean) => void }) {
   const { t } = useLanguage();
   return <label className={`permission ${allowed ? 'allowed' : ''}`}><input type="checkbox" checked={allowed} disabled={disabled} onChange={e => onChange(e.target.checked)} /><span><strong>{t("Allow shop to edit & download")}</strong><small>{allowed ? t("The shop can save the original and edit it in any app.") : t("The shop receives your file for printing. This switch controls the app’s download and edit button.")}</small></span><LockKeyhole size={19} /></label>;
@@ -44,32 +48,45 @@ export default function Home() {
   const [guideOpen, setGuideOpen] = useState(false);
   const guide = useRef<HTMLElement>(null);
   const guideButton = useRef<HTMLButtonElement>(null);
-  const [role, setRole] = useState<'customer' | 'shop'>('customer');
+  const [role, setRole] = useState<Role>('customer');
+  const roleTabs = useRef<HTMLDivElement>(null);
   const [owned, setOwned] = useState<Profile | null>(null), [shop, setShop] = useState<Shop | null>(null);
   const [code, setCode] = useState('');
   const [identity, setIdentity] = useState<Account | null>(null), [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [dashboardView, setDashboardView] = useState<DashboardView>('queue');
   const [offices, setOffices] = useState<Shop[]>([]), [officeInvite, setOfficeInvite] = useState(''), [editingProfile, setEditingProfile] = useState(false);
   const [returnShop, setReturnShop] = useState('');
+  const [googleLocation, setGoogleLocation] = useState<Coordinates | null>(null);
+  const [locationAttempted, setLocationAttempted] = useState(false);
+  const [googleLocating, setGoogleLocating] = useState(false);
   const showPrinterSetup = role === 'shop' && !officeInvite && !returnShop;
   const firstGuide = showPrinterSetup && !!identity?.email && !identity.printerGuideSeen;
   const showGuide = showPrinterSetup && (firstGuide || guideOpen);
   const [printStatus, setPrintStatus] = useState('');
   const printing = useRef<AbortController | null>(null);
-  const [connectionKey, setConnectionKey] = useState('');
-  const { key: printerKey, printer, connect: connectPrinter, disconnect: disconnectPrinter } = usePrinterConnection(role === 'shop' && !!owned);
+  const [pageLimit, setPageLimit] = useState(5);
+  const { key: printerKey, printer, disconnect: disconnectPrinter } = usePrinterConnection(role === 'shop' && !!owned && !owned.stationPaired);
   const [job, setJob] = useState<Job | null>(null), [jobs, setJobs] = useState<Job[]>([]), [selected, setSelected] = useState('');
   const previousQueueSelection = useRef<Job | undefined>(undefined);
   const [file, setFile] = useState<File | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [extraFiles, setExtraFiles] = useState<File[]>([]);
+  const [batch, setBatch] = useState<Job[]>([]);
+  const [batchFiles, setBatchFiles] = useState(new Map<string, File>());
+  const [batchSent, setBatchSent] = useState(false);
+  const [paper, setPaper] = useState('A4');
   const [uploadPhase, setUploadPhase] = useState<'checking' | 'opening' | null>(null);
   const [colour, setColour] = useState<'bw' | 'colour'>('bw'), [sides, setSides] = useState<'single' | 'double'>('single'), [range, setRange] = useState('all'), [copies, setCopies] = useState(1), [allowEdit, setAllowEdit] = useState(false);
   const [scanner, setScanner] = useState(false), [invite, setInvite] = useState(''), [notification, setNotification] = useState(false), [loaded, setLoaded] = useState(false);
   const input = useRef<HTMLInputElement>(null), seen = useRef(new Set<string>());
+  const scanButton = useRef<HTMLButtonElement>(null), codeInput = useRef<HTMLInputElement>(null);
   const jobRevision = useRef(0), queueRevision = useRef(0);
+  const googleFlow = useRef<{ result: string; hash: string } | null>(null);
   const translateNow = useRef(t);
   translateNow.current = t;
-  const draftAttempt = useRef<DraftAttempt | null>(null);
-  const transfer = usePrintTransfer(role === 'shop' && owned?.open && !owned.autoPrint ? owned : null, role === 'customer' ? job : null, file, role === 'shop' ? jobs : [], identity?.email ?? null);
+  const draftAttempt = useRef<{ shopCode: string; paper: string; entries: DraftAttempt[] } | null>(null);
+  const sending = role === 'customer' ? job ? [job] : batch : [];
+  const selectedFiles = job && file ? new Map([[job.id, file]]) : batchFiles;
+  const transfer = usePrintTransfer(role === 'shop' && owned?.open && !owned.stationPaired ? owned : null, sending, selectedFiles, role === 'shop' ? jobs : [], identity?.email ?? null);
   const visibleJobs = jobs.filter(item => item.status !== 'draft');
   const queueSelection = visibleJobs.find(j => j.id === selected);
   const picked = queueSelection || visibleJobs.find(j => j.status === 'pending') || visibleJobs.find(j => j.status === 'printing') || visibleJobs.at(-1);
@@ -81,14 +98,16 @@ export default function Home() {
   useEffect(() => {
     let stop = false;
     const accountResult = new URLSearchParams(location.search);
-    const googleResult = accountResult.get('account');
+    const googleResult = accountResult.get('account') || googleFlow.current?.result;
     let hash = location.hash;
     if (googleResult) {
       const saved = sessionStorage.getItem('scaprin-google-return');
       sessionStorage.removeItem('scaprin-google-return');
       if (saved?.startsWith('#')) hash = saved;
+      if (googleFlow.current) hash = googleFlow.current.hash;
+      googleFlow.current = { result: googleResult, hash };
       if (googleResult === 'google_link') setError('Log in with your password, then link Google from your account.');
-      else if (googleResult !== 'google_ok') setError('Google sign-in could not finish. Please try again.');
+      else if (googleResult !== 'google_ok' && googleResult !== 'google_new') setError('Google sign-in could not finish. Please try again.');
       history.replaceState(null, '', location.pathname + hash);
     }
     const route = new URLSearchParams(hash.slice(1));
@@ -96,11 +115,14 @@ export default function Home() {
     const invitation = route.get('invite');
     const dashboard = accountResult.has('dashboard') || (!!googleResult && !hash) || sessionStorage.getItem('scaprin-dashboard') === 'true';
     let savedJob: Job | null = null;
+    let savedBatch: { jobs: Job[]; sent: boolean } | null = null;
     try { savedJob = JSON.parse(sessionStorage.getItem('droply-job') || 'null'); } catch {}
-    const initial = scanned || (dashboard || invitation ? '' : savedJob?.shopCode || '');
+    try { savedBatch = JSON.parse(sessionStorage.getItem('scaprin-batch') || 'null'); } catch {}
+    const initial = scanned || (dashboard || invitation ? '' : savedJob?.shopCode || savedBatch?.jobs[0]?.shopCode || '');
     if (initial) {
       setCode(initial);
       if (savedJob?.shopCode === initial) setJob(savedJob);
+      else if (savedBatch?.jobs[0]?.shopCode === initial) { setBatch(savedBatch.jobs); setBatchSent(savedBatch.sent); }
     }
     if (invitation) setOfficeInvite(invitation);
     if (invitation || (dashboard && !scanned)) setRole('shop');
@@ -110,7 +132,17 @@ export default function Home() {
       setIdentity(state);
       if (state.email) {
         const profile = await api<ProfileState>('profile');
-        if (!stop) applyProfile(profile);
+        if (!stop) {
+          applyProfile(profile);
+          if (googleResult === 'google_new' && !profile.counter && dashboard && !invitation && !scanned) {
+            setLocationAttempted(true);
+            if (sessionStorage.getItem('scaprin-location-prompt') !== state.email) {
+              sessionStorage.setItem('scaprin-location-prompt', state.email);
+              setGoogleLocating(true);
+              void deviceLocation().then(value => { if (!stop) setGoogleLocation(value); }).catch(() => {}).finally(() => { if (!stop) setGoogleLocating(false); });
+            }
+          }
+        }
       }
       if (initial && !stop) await connectToShop(initial);
     }).catch(error => { if (!stop) setError(error.message); });
@@ -135,13 +167,18 @@ export default function Home() {
     return () => { stop = true; window.removeEventListener('hashchange', followLink); };
   }, []);
   useEffect(() => {
-    if (owned) setInvite(`${location.origin}/#shop=${owned.code}`);
+    if (owned) setInvite(shopLink(location.origin, owned.code));
     else setInvite('');
   }, [owned?.code]);
   useEffect(() => {
     if (loaded) sessionStorage.setItem('scaprin-dashboard', String(role === 'shop'));
   }, [role, loaded]);
   useEffect(() => { if (loaded) { if (job) sessionStorage.setItem('droply-job', JSON.stringify(job)); else sessionStorage.removeItem('droply-job'); } }, [job, loaded]);
+  useEffect(() => {
+    if (!loaded) return;
+    if (batch.length) sessionStorage.setItem('scaprin-batch', JSON.stringify({ jobs: batch, sent: batchSent }));
+    else sessionStorage.removeItem('scaprin-batch');
+  }, [batch, batchSent, loaded]);
   useEffect(() => {
     if (role !== 'shop' || !owned?.open) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
@@ -152,7 +189,7 @@ export default function Home() {
         if (stopped) return;
         if (revision !== queueRevision.current) { timer = setTimeout(poll, 850); return; }
         for (const item of list) if (item.status === 'pending' && !seen.current.has(item.id)) {
-          setNotice(owned.autoPrint ? `New request ${item.code} is waiting for automatic printing` : `New request ${item.code} is waiting for your approval`);
+          setNotice(`New print request ${item.code}.`);
           if ('Notification' in window && Notification.permission === 'granted') new Notification(translateNow.current('{brand} · New print request', { brand: brandName }), { body: `${item.code} · ${item.name}` });
         }
         seen.current = new Set(list.filter(j => j.status === 'pending').map(j => j.id)); setJobs(list);
@@ -161,6 +198,23 @@ export default function Home() {
     };
     void poll(); return () => { stopped = true; clearTimeout(timer); };
   }, [owned?.code, owned?.open, owned?.autoPrint, role]);
+  useEffect(() => {
+    if (role !== 'shop' || !owned?.code) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const revision = queueRevision.current;
+      try {
+        const { counter } = await api<ProfileState>('profile');
+        if (!stopped && revision === queueRevision.current && counter) setOwned(previous => previous?.code === counter.code ? {
+          ...previous, stationOnline: counter.stationOnline, stationPaired: counter.stationPaired,
+          printerSizes: counter.printerSizes, paperSizes: counter.paperSizes, autoPrint: counter.autoPrint, autoPageLimit: counter.autoPageLimit,
+        } : previous);
+      } catch { /* Queue and actions surface errors for the operator. */ }
+      if (!stopped) timer = setTimeout(poll, 3000);
+    };
+    void poll();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [owned?.code, role]);
   useEffect(() => {
     if (!job || !active(job)) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
@@ -173,6 +227,26 @@ export default function Home() {
     timer = setTimeout(poll, 650); return () => { stopped = true; clearTimeout(timer); };
   }, [job?.id, job?.token, job?.status]);
   useEffect(() => { if (job && !active(job)) setFile(null); }, [job?.status]);
+  const batchKey = batch.filter(active).map(item => item.id).join(':');
+  useEffect(() => {
+    if (!batchKey) return;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const revision = jobRevision.current;
+      const updates = await Promise.all(batch.filter(active).map(async item => {
+        try { return { ...await api<Job>(`jobs/${item.id}`, item.token), token: item.token }; }
+        catch (error) {
+          if ([403, 404, 410].includes((error as { status: number }).status)) return { ...item, status: 'expired' as const };
+          return item;
+        }
+      }));
+      if (stopped) return;
+      if (revision === jobRevision.current) setBatch(previous => previous.map(item => updates.find(next => next.id === item.id) || item));
+      timer = setTimeout(poll, 900);
+    };
+    timer = setTimeout(poll, 650);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [batchKey]);
   useEffect(() => {
     const previous = previousQueueSelection.current;
     previousQueueSelection.current = queueSelection;
@@ -209,6 +283,8 @@ export default function Home() {
       const next = await api<Shop>(`shops/${shopCode}`);
       setShop(next);
       setJob(previous => previous?.shopCode === shopCode ? previous : null);
+      setBatch(previous => previous[0]?.shopCode === shopCode ? previous : []);
+      setPaper(next.paperSizes.includes(next.paper) ? next.paper : next.paperSizes[0] || next.paper);
       setReturnShop('');
       setCode(shopCode);
       return true;
@@ -236,6 +312,10 @@ export default function Home() {
     jobRevision.current++;
     setJob(null);
     setFile(null);
+    setExtraFiles([]);
+    setBatch([]);
+    setBatchFiles(new Map());
+    setBatchSent(false);
     setError('');
     setNotice('');
     draftAttempt.current = null;
@@ -267,7 +347,7 @@ export default function Home() {
         }
       }
       resetCustomer(false);
-      if (keepSelection && file) setFile(file);
+      if (keepSelection && file) { setFile(file); setPaper(item.paper); }
     });
   }
 
@@ -278,6 +358,11 @@ export default function Home() {
     await perform(async () => {
       if (action === 'reject') {
         await updateQueue(item, action);
+        return;
+      }
+      if (owned.stationPaired) {
+        await updateQueue(item, action);
+        setNotice('Request approved. Scaprin Print will send it to the assigned printer.');
         return;
       }
       if (!printerKey || !printer) throw new Error('Connect a physical printer in the dashboard first.');
@@ -327,50 +412,62 @@ export default function Home() {
     if (!owned) return;
     await perform(async () => {
       if (!item.allowEdit) throw new Error('The customer has not allowed editing or downloading.');
+      if (owned.stationPaired) {
+        await updateQueue(item, 'download');
+        setNotice('Choose where to save the original on the Windows print computer.');
+        return;
+      }
       const local = localDocument(item.id);
       if (!local) throw new Error('File is not in this browser. Ask the customer to transfer it again.');
       const url = URL.createObjectURL(local.file); const a = document.createElement('a'); a.href = url; a.download = item.name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
       setNotice('Original downloaded. Open it in your preferred app. Delete your local copy when finished.');
     });
   }
-  function chooseFile(value: File | null) {
+  function chooseFiles(values: File[]) {
     if (uploadPhase) return;
+    if (!values.length) return;
     draftAttempt.current = null;
-    const invalid = value && printFileError(value);
-    if (invalid) { setFile(null); setError(invalid); if (input.current) input.current.value = ''; return; }
+    const invalid = values.length > 8 ? 'Choose up to 8 files at a time.' : values.map(printFileError).find(Boolean);
+    if (invalid) { setFile(null); setExtraFiles([]); setError(invalid); if (input.current) input.current.value = ''; return; }
+    const [value, ...extra] = values;
     if (value && job && (value.name !== job.name || value.size !== job.size)) { setFile(null); setError('Select the same document, or cancel this request to choose another file.'); return; }
-    setFile(value); setError('');
+    setFile(value); setExtraFiles(extra); setError('');
   }
   async function openPrintSettings() {
     if (!file || !shop || busy) return;
     const shopCode = shop.code;
+    const selected = [file, ...extraFiles];
     await perform(async () => {
       if (!window.isSecureContext || !window.crypto?.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.');
       const previous = draftAttempt.current;
-      const attempt: DraftAttempt = previous?.file === file && previous.shopCode === shopCode
+      const attempt = previous?.shopCode === shopCode && previous.paper === paper && previous.entries.length === selected.length && previous.entries.every((entry, index) => entry.file === selected[index])
         ? previous
-        : { file, shopCode, requestKey: crypto.randomUUID() };
+        : { shopCode, paper, entries: selected.map(file => ({ file, requestKey: crypto.randomUUID() } as DraftAttempt)) };
       draftAttempt.current = attempt;
       try {
-        if (attempt.pages === undefined) {
-          if (isPdfName(file.name)) {
-            attempt.pages = null;
+        for (const entry of attempt.entries) {
+          if (entry.pages !== undefined) continue;
+          if (isPdfName(entry.file.name) || isPresentationName(entry.file.name)) {
+            entry.pages = null;
           } else {
             setUploadPhase('checking');
-            const document = await prepareDocument(file);
-            attempt.pages = document.pages;
+            const document = await prepareDocument(entry.file);
+            entry.pages = document.pages;
             document.dispose();
           }
         }
         setUploadPhase('opening');
-        const next = await api<Job>(`shops/${shopCode}/jobs`, undefined, {
-          name: file.name,
-          size: file.size,
-          pages: attempt.pages,
-          requestKey: attempt.requestKey,
-        });
+        const details = attempt.entries.map(({ file, pages, requestKey }) => ({ name: file.name, size: file.size, pages, requestKey }));
+        const opened = details.length === 1
+          ? [await api<Job>(`shops/${shopCode}/jobs`, undefined, { ...details[0], paper })]
+          : await api<Job[]>(`shops/${shopCode}/batch`, undefined, { files: details, paper });
         draftAttempt.current = null;
-        setJob(next);
+        if (opened.length === 1) setJob(opened[0]);
+        else {
+          setBatch(opened);
+          setBatchFiles(new Map(opened.map((item, index) => [item.id, selected[index]])));
+        }
+        const [next] = opened;
         setColour(next.settings.colour);
         setSides(next.settings.sides);
         setRange('all');
@@ -387,41 +484,94 @@ export default function Home() {
   const pageRange = range.trim() === 'সব' ? 'all' : asciiDigits(range.trim());
   const estimatedPages = job?.pages ? pageNumbers(pageRange, job.pages).length : 0;
   const estimated = estimatedPages * copies * (colour === 'bw' ? shop?.bw || 0 : shop?.colour || 0);
-  const step = !job ? 1 : job.status === 'draft' ? 2 : 3;
-  const showUpload = role === 'customer' && shop && !job;
+  const batchPages = batch.reduce((sum, item) => sum + (item.pages || 0), 0);
+  const batchInSettings = batch.length > 0 && !batchSent && batch.every(item => item.status === 'draft');
+  const step = batch.length ? batchInSettings ? 2 : 3 : !job ? 1 : job.status === 'draft' ? 2 : 3;
+  const showUpload = role === 'customer' && shop && !job && !batch.length;
   const errorAlert = error && <div className="alert" role="alert"><span>{errorText(error)}</span><button aria-label={t("Dismiss error")} className="icon-button" onClick={() => setError('')}><X size={16} /></button></div>;
 
-  const openAuth = (mode: 'login' | 'register') => { setAuthMode(mode); setRole('shop'); setError(''); };
+  const roleSwitchDisabled = !loaded || !!uploadPhase;
+  function switchRole(next: Role) {
+    setRole(next);
+    setError('');
+  }
+  function handleRoleKeys(event: KeyboardEvent<HTMLButtonElement>) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 'customer' : event.key === 'End' ? 'shop' : role === 'customer' ? 'shop' : 'customer';
+    switchRole(next);
+    roleTabs.current?.querySelector<HTMLButtonElement>(`#${next}-tab`)?.focus();
+  }
+  function openAuth(mode: 'login' | 'register') {
+    setGuideOpen(false);
+    setAuthMode(mode);
+    switchRole('shop');
+  }
   const saveProfile = (data: object) => void perform(async () => {
     const profile = await api<Profile>('profile', undefined, data);
     if (owned?.kind !== profile.kind) { queueRevision.current++; setJobs([]); seen.current.clear(); }
     setOwned(profile);
+    setGoogleLocation(null);
     setEditingProfile(false);
   });
-  const counterSettings = (data: { open?: boolean; autoPrint?: boolean }) => void perform(async () => {
+  const counterSettings = (data: { open?: boolean; autoPrint?: boolean; autoPageLimit?: number; disconnect?: boolean }) => void perform(async () => {
     queueRevision.current++;
-    if (data.autoPrint) {
-      if (!printerKey || !printer) throw new Error('Connect a physical printer in the dashboard first.');
-      const { counter, key } = await api<{ counter: Profile; key: string }>('profile/station', undefined, {});
-      try {
-        await connectStation(printerKey, key);
-      } catch (error) {
-        const restored = await api<Profile>('profile/settings', undefined, { autoPrint: false });
-        setOwned(restored);
-        throw error;
-      }
-      setOwned(counter);
-      return;
-    }
     const next = await api<Profile>('profile/settings', undefined, data);
     if (!next.open) { setJobs([]); seen.current.clear(); }
     setOwned(next);
   });
+  const connectPrinter = () => void perform(async () => {
+    const pairing = await api<{ ticket: string; name: string }>('profile/station', undefined, {});
+    await pairStation(pairing);
+    disconnectPrinter();
+    applyProfile(await api<ProfileState>('profile'));
+  });
+  function changeBatchFile(item: Job, value?: File) {
+    if (!value) return;
+    const invalid = printFileError(value);
+    if (invalid || value.name !== item.name || value.size !== item.size) {
+      setError(invalid || 'Select the same document, or cancel this request to choose another file.');
+      return;
+    }
+    setError('');
+    setBatchFiles(previous => new Map(previous).set(item.id, value));
+    setTimeout(() => transfer.retry(item.id), 100);
+  }
+  function submitBatch() {
+    if (!shop) return;
+    void perform(async () => {
+      jobRevision.current++;
+      const sent = await api<Job[]>(`shops/${shop.code}/batch/submit`, undefined, {
+        jobs: batch.map(item => ({ id: item.id, token: item.token })), colour, sides, range: 'all', copies, allowEdit,
+      });
+      setBatch(previous => sent.map(item => ({ ...item, token: previous.find(old => old.id === item.id)?.token })));
+      setBatchSent(true);
+    });
+  }
+  function cancelBatch() {
+    void perform(async () => {
+      jobRevision.current++;
+      const results = await Promise.allSettled(batch.filter(item => ['draft', 'pending'].includes(item.status)).map(item =>
+        api<Job>(`jobs/${item.id}/action`, item.token, { action: 'cancel' })));
+      const updated = batch.map(item => {
+        const result = results.find(result => result.status === 'fulfilled' && result.value.id === item.id);
+        return result?.status === 'fulfilled' ? { ...result.value, token: item.token } : item;
+      });
+      if (updated.every(item => item.status === 'cancelled')) resetCustomer(false);
+      else {
+        setBatch(updated);
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure?.status === 'rejected') throw failure.reason;
+      }
+    });
+  }
   const signOut = () => void perform(async () => {
     setIdentity(await account('logout'));
     setOwned(null);
     setJobs([]);
     setOffices([]);
+    setGoogleLocation(null);
+    setLocationAttempted(false);
     setEditingProfile(false);
     setDashboardView('queue');
     seen.current.clear();
@@ -440,54 +590,127 @@ export default function Home() {
     } else close();
   }
 
-  return <><header className="site-header"><a className="brand" href="/"><img className="brand-icon" src={brandIcon} alt="" width={39} height={39} /><span className="brand-copy">{brandName}<small>{t("Scan to Print")}</small></span></a><div className="role-tabs" role="tablist" aria-label={t("Choose your role")}><button role="tab" disabled={!loaded || !!uploadPhase} aria-selected={role === 'customer'} onClick={() => { setRole('customer'); setError(''); }}>{t("Customer")}</button><button role="tab" disabled={!loaded || !!uploadPhase} aria-selected={role === 'shop'} onClick={() => { setRole('shop'); setError(''); }}>{t("Shop dashboard")}</button></div>
-    <div className="account-actions">
-      {showPrinterSetup && <button className="text-button guide-toggle" type="button" ref={guideButton} aria-expanded={showGuide} aria-controls={showGuide ? "printer-setup" : undefined}
-        onClick={() => { if (showGuide) { guide.current?.focus(); guide.current?.scrollIntoView({ block: 'start' }); } else setGuideOpen(true); }}>
-        <Printer size={16} />{t('Printer setup')}
-      </button>}
+  return <>
+    <header className="site-header" data-role={role}>
+      <a className="brand" href="/" onClick={event => { event.preventDefault(); resetCustomer(true); }}>
+        <img className="brand-icon" src={brandIcon} alt="" width={39} height={39} />
+        <span className="brand-copy">{brandName}<small>{t("Scan to Print")}</small></span>
+      </a>
       <LanguageSelect />
-      <div className="login-actions">{identity?.email ? <button className="text-button" disabled={busy} onClick={signOut}>{t("Log out")}</button> : <><button className="text-button" disabled={!loaded} onClick={() => openAuth('login')}>{t("Log in")}</button><button className="text-button" disabled={!loaded} onClick={() => openAuth('register')}>{t("Register")}</button></>}</div></div></header>
+      {role === 'shop' && !returnShop && !officeInvite && <div className="role-tabs" role="tablist" aria-label={t("Choose your role")} ref={roleTabs}>
+        {(Object.keys(roleLabels) as Role[]).map(item => (
+          <button key={item} type="button" role="tab" id={`${item}-tab`} aria-controls={`${item}-panel`}
+            aria-selected={role === item} tabIndex={role === item ? 0 : -1} disabled={roleSwitchDisabled}
+            onClick={() => switchRole(item)} onKeyDown={handleRoleKeys}>
+            {t(roleLabels[item])}
+          </button>
+        ))}
+      </div>}
+      <div className="account-actions">
+        {showPrinterSetup && <button className="text-button guide-toggle" type="button" ref={guideButton} aria-expanded={showGuide} aria-controls={showGuide ? "printer-setup" : undefined}
+          onClick={() => { if (showGuide) { guide.current?.focus(); guide.current?.scrollIntoView({ block: 'start' }); } else setGuideOpen(true); }}>
+          <Printer size={16} /><span>{t('Printer setup')}</span>
+        </button>}
+        <div className="login-actions">
+          {role === 'shop' && (identity?.email ? <button className="secondary" type="button" disabled={busy} onClick={signOut}>{t("Log out")}</button> : <>
+            <button className="secondary" type="button" disabled={roleSwitchDisabled || busy} onClick={() => openAuth('login')}>{t("Log in")}</button>
+            <button className="primary" type="button" disabled={roleSwitchDisabled || busy} onClick={() => openAuth('register')}>{t("Register")}</button>
+          </>)}
+          {role === 'customer' && !shop && !returnShop && <button className="secondary" type="button" onClick={() => openAuth('login')}>{t('For shop owners')}</button>}
+        </div>
+      </div>
+    </header>
   <main className={role === 'shop' && owned ? 'dashboard-main' : ''}>
     {showGuide && <PrinterGuide first={firstGuide} busy={busy} onClose={closeGuide} sectionRef={guide} />}
     {(!showUpload || showGuide) && errorAlert}
-    {role === 'customer' ? <div className="customer-layout"><section className="intro"><div className="eyebrow"><span /> {t("A SMALLER QUEUE. A BETTER DAY.")}</div><h1>{t("Scan to Print")}</h1><p>{t("Skip the cables, messages and crowded counter. Send your document straight to your print shop.")}</p><div className="intro-steps">{[['01', 'Scan the shop QR'], ['02', 'Choose how to print'], ['03', 'Collect when it’s ready']].map(([n, title]) => <div key={n}><span>{digits(n)}</span>{t(title)}<Check size={15} /></div>)}</div><div className="privacy-blurb"><ShieldCheck size={25} /><p><strong>{t("Your document. Your permission.")}</strong><span>{t("The app’s download button stays disabled unless you allow editing. Files travel between devices. No server document storage.")}</span></p></div></section>
-    <section className="customer-card"><div className="card-kicker"><span>{shop?.name || t('YOUR NEXT PRINT STARTS HERE')}</span><span className="secure-dot"><LockKeyhole size={12} /> {t("Private session")}</span></div><div className="stepper">{['Upload', 'Settings', 'Track'].map((name, i) => <div className={step >= i + 1 ? 'current' : ''} key={name}><span>{step > i + 1 ? <Check size={13} /> : digits(`0${i + 1}`)}</span>{t(name)}</div>)}</div>
+    <div id="customer-panel" role="tabpanel" aria-label={t("Customer")} hidden={role !== 'customer'}>
+    {role === 'customer' && <div className={shop ? 'customer-layout connected' : 'customer-layout'}>{!shop && <section className="intro"><h1>{t("Scan to Print")}</h1><p>{t("Skip the cables, messages and crowded counter. Send your document straight to your print shop.")}</p><div className="intro-steps">{[['01', 'Scan the shop QR'], ['02', 'Choose how to print'], ['03', 'Collect when it’s ready']].map(([n, title]) => <div key={n}><span>{digits(n)}</span>{t(title)}<Check size={15} /></div>)}</div><div className="privacy-blurb"><ShieldCheck size={25} /><p><strong>{t("Your document. Your permission.")}</strong><span>{t("The app’s download button stays disabled unless you allow editing. Files are transferred directly to the shop. PowerPoint uses temporary PDF conversion.")}</span></p></div></section>}
+    <section className="customer-card">
+    {shop && <>
+      <div className="card-kicker">
+        <span>{shop.name}</span>
+        <span className="secure-dot"><LockKeyhole size={14} /> {t("Private session")}</span>
+      </div>
+      <div className="stepper">{['Upload', 'Settings', 'Track'].map((name, i) =>
+        <div className={step >= i + 1 ? 'current' : ''} aria-current={step === i + 1 ? 'step' : undefined} key={name}>
+          <span aria-hidden="true">{step > i + 1 ? <Check size={13} /> : digits(i + 1)}</span>
+          {t(name)}
+        </div>
+      )}</div>
+    </>}
     {!shop ? <div className="card-body">
-      <div className="small-icon"><QrCode /></div>
       <h2>{t("Meet your print shop.")}</h2>
       <p className="muted">{t("Scan the QR at the counter, or enter the shop code. Your file goes only to this shop.")}</p>
       {returnShop && <button className="secondary full" onClick={() => openAuth('login')}>{t("Log in to print at this office")}</button>}
-      <button className="primary full" onClick={() => setScanner(true)}><QrCode size={17} /> {t("Scan shop QR")}</button>
+      <button className="primary full" ref={scanButton} onClick={() => setScanner(true)}><QrCode size={17} /> {t("Scan shop QR")}</button>
       <div className="or-divider">{t("or use a code")}</div>
       <form onSubmit={e => { e.preventDefault(); void perform(async () => { await connectToShop(code); }); }}>
-        <label className="field-label" htmlFor="shop-code">{t("Shop code")}</label><input id="shop-code" autoComplete="off" placeholder={t("e.g. 6AF01B7C20")} value={code} onChange={e => setCode(asciiDigits(e.target.value).toUpperCase())} maxLength={10} required />
+        <label className="field-label" htmlFor="shop-code">{t("Shop code")}</label><input id="shop-code" ref={codeInput} autoComplete="off" placeholder={t("e.g. 6AF01B7C20")} value={code} onChange={e => setCode(asciiDigits(e.target.value).toUpperCase())} maxLength={10} required />
         <button className="secondary full" disabled={busy || code.trim().length !== 10}>{t("Connect to shop")} <ArrowRight size={16} /></button>
       </form>
     </div>
-    : !job ? <div className="card-body">
+    : !job && !batch.length ? <div className="card-body">
       <h2>{t("Upload your file")}</h2>
       {!shop.open && <p className="alert" role="status">{t("This counter is closed. Ask the operator to reopen it.")} <button className="text-button" onClick={() => void perform(async () => { await connectToShop(shop.code); })}>{t("Check again")}</button></p>}
-      <p className="muted">{t("One document, transferred directly to")} <strong>{shop.name}</strong>.</p>
-      <input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label={t("Choose print file")} disabled={busy} onChange={e => chooseFile(e.target.files?.[0] || null)} />
-      <button className={`upload-zone ${file ? 'has-file' : ''}`} disabled={busy} onClick={() => input.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!busy) chooseFile(e.dataTransfer.files[0] || null); }}>
+      <div className="upload-prices">
+        <span>{t('Black & white')} <strong>{t('{price} / printed page', { price: money(shop.bw, language) })}</strong></span>
+        <span>{t('Colour')} <strong>{t('{price} / printed page', { price: money(shop.colour, language) })}</strong></span>
+      </div>
+      <input ref={input} className="hidden-input" type="file" multiple accept={printFileTypes} aria-label={t("Choose print file")} disabled={busy}
+        onChange={e => { chooseFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
+      <button className={`upload-zone ${file ? 'has-file' : ''}`} disabled={busy} onClick={() => input.current?.click()}
+        onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!busy) chooseFiles(Array.from(e.dataTransfer.files)); }}>
         <span className="upload-icon">{file ? <FileText /> : <Upload />}</span>
-        <strong>{file ? file.name : t("Add a document")}</strong>
-        <span>{file ? t('{size} MB · Click to change', { size: (file.size / 1024 / 1024).toFixed(2) }) : t("Choose a file or drop it here")}</span>
-        <small>{t("PDF, Word (.docx) or image · up to 20 MB")}</small>
+        <strong>{file ? extraFiles.length ? t('{count} files selected', { count: extraFiles.length + 1 }) : file.name : t("Add documents")}</strong>
+        <span>{file ? t('Choose different files') : t("Choose files or drop them here")}</span>
+        <small>{t("PDF, Word, PowerPoint or image · 20 MB per file")}</small>
       </button>
-      <div className="soft-note"><LockKeyhole size={17} /><p>{t("Your file transfers between devices over an encrypted connection. Keep both tabs open. Maximum file size is 20 MB.")}</p></div>
+      {!!extraFiles.length && <ul className="upload-list">{[file!, ...extraFiles].map((value, index) => <li key={index}>{value.name}</li>)}</ul>}
+      <label className="paper-picker">{t('Paper size')}<select value={paper} disabled={busy} onChange={event => setPaper(event.target.value)}>
+        {paperSizes.map(size => <option key={size} value={size}>{size}{shop.paperSizes.includes(size) ? '' : ` · ${t('Unavailable')}`}</option>)}
+      </select></label>
+      {!shop.paperSizes.includes(paper) && <p className="field-error" role="status">{t('This size printer is not available.')} <button className="text-button" onClick={() => void perform(async () => { await connectToShop(shop.code); })}>{t('Check again')}</button></p>}
+      <div className="soft-note"><LockKeyhole size={17} /><p>{t('Keep your tab open until the shop receives your files. PowerPoint uses temporary PDF conversion.')}</p></div>
       {!showGuide && errorAlert}
-      <button className="primary full" disabled={!file || busy || !shop.open} onClick={() => void openPrintSettings()}>
+      <button className="primary full" disabled={!file || busy || !shop.open || !shop.paperSizes.includes(paper)} onClick={() => void openPrintSettings()}>
         <span aria-live="polite">{uploadPhase === 'checking' ? t("Checking pages on your device…") : uploadPhase === 'opening' ? t("Opening print settings…") : t("Continue")}</span>
         <ArrowRight size={17} />
       </button>
       <button className="text-button" disabled={busy} onClick={() => resetCustomer(true)}>{t("Change shop")}</button>
     </div>
-    : job.status === 'draft' ? <div className="card-body"><h2>{t("Make it your print.")}</h2><p className="draft-serial">{t("Serial number {code}", { code: job.code })}</p><div className="soft-note" role="status"><p>{job.received ? t("File received by the shop.") : t(transfer.states[job.id] || 'Waiting for the shop device…')}</p></div>{job.fileError && <div className="alert" role="alert">{errorText(job.fileError)}</div>}{!job.received && <><input ref={input} className="hidden-input" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label={t("Choose print file")} onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="text-button" onClick={() => input.current?.click()}>{t("Select file again")}</button><button className="secondary full" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry device connection")}</button></>}<p className="muted file-summary"><FileText size={17} />{job.name}<span>{job.pages === null ? t("Waiting for the shop to count PDF pages") : t(job.pages === 1 ? '{count} page detected' : '{count} pages detected', { count: job.pages })}</span></p><fieldset><legend>{t("Colour")}</legend><div className="segmented"><button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>{t("Black & white")}</button><button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>{t("Colour")}</button></div></fieldset><fieldset><legend>{t("Sides")}</legend><div className="segmented"><button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>{t("Single sided")}</button><button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>{t("Double sided")}</button></div></fieldset><div className="settings-row"><label>{t("Pages")}<input aria-label={t("Page range")} value={pageRange === 'all' ? (language === 'bn' ? 'সব' : 'all') : range} placeholder={t("all or 1-3, 5")} onChange={e => setRange(e.target.value)} /></label><label>{t("Copies")}<input aria-label={t("Copies")} type="number" min="1" max="20" value={copies} onChange={e => setCopies(Number(e.target.value))} /></label></div>{job.pages !== null && !estimatedPages && <p className="field-error">{t("Use “all” or a valid range, for example 1-3, 5.")}</p>}<Permission allowed={allowEdit} onChange={setAllowEdit} /><div className="cost-row"><span>{t("Estimated cost")}<small>{t('{price} / printed page', { price: money(colour === 'bw' ? shop.bw : shop.colour, language) })}</small></span><strong>{job.pages === null ? '—' : money(estimated, language)}</strong></div><button className="primary full" disabled={busy || !job.received || !estimatedPages || copies < 1 || copies > 20 || copies * estimatedPages > 200} onClick={() => void perform(async () => { updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides, range: pageRange, copies, allowEdit })); })}>{t("Send to shop")} <ArrowRight size={17} /></button><div className="customer-file-actions"><button className="text-button" disabled={busy} onClick={() => void changeCustomerFile(job, true)}><ChevronLeft size={15} />{t('Back to upload')}</button><button className="text-button" disabled={busy} onClick={() => void changeCustomerFile(job, false)}>{t('Choose another file')}</button></div></div>
-    : <div className="card-body tracking"><div className={`status-symbol ${job.status === 'ready' ? 'done' : ''}`}>{job.status === 'ready' ? <Check size={26} /> : <Printer size={26} />}</div><h2>{job.status === 'pending' ? t("Waiting for approval") : t(labels[job.status])}</h2><p className="muted">{job.status === 'ready' ? t("Your print is ready. Pick it up at the counter.") : job.status === 'printing' ? t(job.canRetryPrint ? "The shop is checking the printer." : "The shop has approved your request.") : active(job) ? t("You can leave this screen open for live updates.") : t("This request is closed. The app has released its local copy.")}</p><div className="collection-code"><span>{t("Serial number")}</span><strong>{job.code}</strong><small>{t("Show this number at the counter")}</small></div>{['pending', 'printing', 'ready'].includes(job.status) && <ol className="timeline">{['File sent', 'Operator approval', 'Printing', 'Ready to collect'].map((title, i) => { const phase = job.status === 'ready' ? 4 : job.status === 'printing' ? 3 : 1; return <li className={i < phase ? 'complete' : ''} key={title}><span>{i < phase ? <Check size={12} /> : digits(i + 1)}</span>{t(title)}<small>{i < phase ? t("Done") : i === phase ? t("Now") : t("Next")}</small></li>; })}</ol>}<div className="tracking-file"><FileText size={17} /><span>{job.name}<small>{t("{count} pages", { count: job.pages ?? 0 })} · {job.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(job.settings.copies)} {job.settings.copies === 1 ? t("copy") : t("copies")}</small></span><strong>{money(job.total, language)}</strong></div>{active(job) && !job.received && <div className="transfer-recovery"><div className="soft-note" role="status"><p>{t(transfer.states[job.id] || 'Keep both devices open to transfer the file again.')}</p></div><input ref={input} type="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" aria-label={t("Choose print file")} onChange={e => chooseFile(e.target.files?.[0] || null)} /><button className="secondary" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry transfer")}</button></div>}{active(job) && <Permission allowed={job.allowEdit} disabled={busy} onChange={value => void changePermission(value)} />}<div className="soft-note"><ShieldCheck size={18} /><p>{active(job) ? t("No document is stored on the server. The app releases its local copy when this request closes.") : t("The app released its local copy. Downloads previously saved must be deleted by the shop.")}</p></div>{job.status === 'pending' ? <><button className="secondary full" disabled={busy} onClick={() => void changeCustomerFile(job, false)}>{t('Change file')}</button><button className="secondary full danger-text" disabled={busy} onClick={() => void perform(async () => updateJob(await api<Job>(`jobs/${job.id}/action`, job.token, { action: 'cancel' })))}>{t("Cancel request")}</button></> : job.status === 'printing' ? <a className="secondary full" href={`/#shop=${job.shopCode}`} target="_blank" rel="noopener">{t('Upload another file')}</a> : !active(job) ? <><button className="primary full" onClick={() => resetCustomer(false)}>{t("Print another file")} <ArrowRight size={17} /></button><button className="secondary full" onClick={() => resetCustomer(true)}>{t("Back to home")}</button></> : null}</div>}
-    <div className="card-footer"><ShieldCheck size={14} /> {t("A little less waiting. A little more privacy.")}</div></section></div>
-    : showAccount ? <div className="setup-wrap"><AccountForm account={identity} mode={authMode} setMode={setAuthMode} busy={busy} submit={(mode, data) => void perform(() => authenticate(mode, data))} /></div>
+    : !job ? <div className="card-body batch-card">
+      <h2>{t(batchInSettings ? 'Review files and print' : 'Track your files')}</h2>
+      <p className="muted">{t('Each file has its own serial number.')}</p>
+      <ul className="batch-list">{batch.map(item => <li key={item.id}>
+        <strong>{item.name}</strong><span>{t('Serial number {code}', { code: item.code })} · {item.paper}</span>
+        <span>{item.status === 'draft' ? item.received ? t('{count} pages', { count: item.pages ?? 0 }) : t(transfer.states[item.id] || 'Waiting for the shop device…') : t(labels[item.status])}</span>
+        {item.fileError && <p className="field-error" role="alert">{errorText(item.fileError)}</p>}
+        {active(item) && !item.received && <div className="batch-recovery">
+          {!batchFiles.has(item.id) && <label>{t('Select file again')}<input type="file" accept={printFileTypes} onChange={event => changeBatchFile(item, event.target.files?.[0])} /></label>}
+          <button className="text-button" disabled={!batchFiles.has(item.id)} onClick={() => transfer.retry(item.id)}>{t('Retry transfer')}</button>
+        </div>}
+      </li>)}</ul>
+      {batchInSettings && <>
+        <fieldset><legend>{t('Colour')}</legend><div className="segmented"><button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>{t('Black & white')}</button><button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>{t('Colour')}</button></div></fieldset>
+        <fieldset><legend>{t('Sides')}</legend><div className="segmented"><button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>{t('Single sided')}</button><button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>{t('Double sided')}</button></div></fieldset>
+        <label className="batch-copies">{t('Copies per file')}<input type="number" min="1" max="20" value={copies} onChange={event => setCopies(Number(event.target.value))} /></label>
+        <p className="muted">{t('These settings apply to all pages of the selected files.')}</p>
+        <Permission allowed={allowEdit} onChange={setAllowEdit} />
+        <div className="cost-row"><span>{t('Estimated cost')}<small>{t('{price} / printed page', { price: money(colour === 'bw' ? shop.bw : shop.colour, language) })}</small></span><strong>{batch.every(item => item.pages) ? money(batchPages * copies * (colour === 'bw' ? shop.bw : shop.colour), language) : '—'}</strong></div>
+        <button className="primary full" disabled={busy || !Number.isInteger(copies) || copies < 1 || copies > 20 || batch.some(item => !item.received || (item.pages || 0) * copies > 200)} onClick={submitBatch}>{t('Send files to shop')} <ArrowRight size={17} /></button>
+      </>}
+      {batch.some(item => ['draft', 'pending'].includes(item.status)) && <button className="text-button" disabled={busy} onClick={cancelBatch}>{t(batchInSettings ? 'Back to upload' : 'Cancel waiting requests')}</button>}
+      {batch.every(item => !active(item)) && <button className="primary full" onClick={() => resetCustomer(false)}>{t('Print another file')}</button>}
+    </div>
+    : job.status === 'draft' ? <div className="card-body"><h2>{t("Make it your print.")}</h2><p className="draft-serial">{t("Serial number {code}", { code: job.code })}</p><div className="soft-note" role="status"><p>{job.received ? t("File received by the shop.") : t(transfer.states[job.id] || 'Waiting for the shop device…')}</p></div>{job.fileError && <div className="alert" role="alert">{errorText(job.fileError)}</div>}{!job.received && <><input ref={input} className="hidden-input" type="file" accept={printFileTypes} aria-label={t("Choose print file")} onChange={e => chooseFiles(Array.from(e.target.files || []))} /><button className="text-button" onClick={() => input.current?.click()}>{t("Select file again")}</button><button className="secondary full" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry device connection")}</button></>}<p className="muted file-summary"><FileText size={17} />{job.name}<span>{job.paper} · {job.pages === null ? t("Waiting for the shop to count pages") : t(job.pages === 1 ? '{count} page detected' : '{count} pages detected', { count: job.pages })}</span></p><fieldset><legend>{t("Colour")}</legend><div className="segmented"><button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>{t("Black & white")}</button><button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>{t("Colour")}</button></div></fieldset><fieldset><legend>{t("Sides")}</legend><div className="segmented"><button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>{t("Single sided")}</button><button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>{t("Double sided")}</button></div></fieldset><div className="settings-row"><label>{t("Pages")}<input aria-label={t("Page range")} value={pageRange === 'all' ? (language === 'bn' ? 'সব' : 'all') : range} placeholder={t("all or 1-3, 5")} onChange={e => setRange(e.target.value)} /></label><label>{t("Copies")}<input aria-label={t("Copies")} type="number" min="1" max="20" value={copies} onChange={e => setCopies(Number(e.target.value))} /></label></div>{job.pages !== null && !estimatedPages && <p className="field-error">{t("Use “all” or a valid range, for example 1-3, 5.")}</p>}<Permission allowed={allowEdit} onChange={setAllowEdit} /><div className="cost-row"><span>{t("Estimated cost")}<small>{t('{price} / printed page', { price: money(colour === 'bw' ? shop.bw : shop.colour, language) })}</small></span><strong>{job.pages === null ? '—' : money(estimated, language)}</strong></div><button className="primary full" disabled={busy || !job.received || !estimatedPages || !Number.isInteger(copies) || copies < 1 || copies > 20 || copies * estimatedPages > 200} onClick={() => void perform(async () => { updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides, range: pageRange, copies, allowEdit })); })}>{t("Send to shop")} <ArrowRight size={17} /></button><div className="customer-file-actions"><button className="text-button" disabled={busy} onClick={() => void changeCustomerFile(job, true)}><ChevronLeft size={15} />{t('Back to upload')}</button><button className="text-button" disabled={busy} onClick={() => void changeCustomerFile(job, false)}>{t('Choose another file')}</button></div></div>
+    : <div className="card-body tracking"><div className={`status-symbol ${job.status === 'ready' ? 'done' : ''}`}>{job.status === 'ready' ? <Check size={26} /> : <Printer size={26} />}</div><h2>{job.status === 'pending' ? t("Waiting for approval") : t(labels[job.status])}</h2><p className="muted">{job.status === 'ready' ? t("Your print is ready. Pick it up at the counter.") : job.status === 'printing' ? t(job.canRetryPrint ? "The shop is checking the printer." : "The shop has approved your request.") : active(job) ? t("You can leave this screen open for live updates.") : t("This request is closed. The app has released its local copy.")}</p><div className="collection-code"><span>{t("Serial number")}</span><strong>{job.code}</strong><small>{t("Show this number at the counter")}</small></div>{['pending', 'printing', 'ready'].includes(job.status) && <ol className="timeline">{['File sent', 'Operator approval', 'Printing', 'Ready to collect'].map((title, i) => { const phase = job.status === 'ready' ? 4 : job.status === 'printing' ? 3 : 1; return <li className={i < phase ? 'complete' : ''} key={title}><span>{i < phase ? <Check size={12} /> : digits(i + 1)}</span>{t(title)}<small>{i < phase ? t("Done") : i === phase ? t("Now") : t("Next")}</small></li>; })}</ol>}<div className="tracking-file"><FileText size={17} /><span>{job.name}<small>{t("{count} pages", { count: job.pages ?? 0 })} · {job.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(job.settings.copies)} {job.settings.copies === 1 ? t("copy") : t("copies")}</small></span><strong>{money(job.total, language)}</strong></div>{active(job) && !job.received && <div className="transfer-recovery"><div className="soft-note" role="status"><p>{t(transfer.states[job.id] || 'Keep both devices open to transfer the file again.')}</p></div><input ref={input} type="file" accept={printFileTypes} aria-label={t("Choose print file")} onChange={e => chooseFiles(Array.from(e.target.files || []))} /><button className="secondary" disabled={!file} onClick={() => transfer.retry(job.id)}>{t("Retry transfer")}</button></div>}{active(job) && <Permission allowed={job.allowEdit} disabled={busy} onChange={value => void changePermission(value)} />}<div className="soft-note"><ShieldCheck size={18} /><p>{active(job) ? t("The app releases its local copy when this request closes.") : t("The app released its local copy. Downloads previously saved must be deleted by the shop.")}</p></div>{job.status === 'pending' ? <><button className="secondary full" disabled={busy} onClick={() => void changeCustomerFile(job, false)}>{t('Change file')}</button><button className="secondary full danger-text" disabled={busy} onClick={() => void perform(async () => updateJob(await api<Job>(`jobs/${job.id}/action`, job.token, { action: 'cancel' })))}>{t("Cancel request")}</button></> : job.status === 'printing' ? <a className="secondary full" href={`/#shop=${job.shopCode}`} target="_blank" rel="noopener">{t('Upload another file')}</a> : !active(job) ? <><button className="primary full" onClick={() => resetCustomer(false)}>{t("Print another file")} <ArrowRight size={17} /></button><button className="secondary full" onClick={() => resetCustomer(true)}>{t("Back to home")}</button></> : null}</div>}
+    </section></div>}
+    {role === 'customer' && !shop && !returnShop && <NearbyShops onChoose={value => void perform(async () => {
+      if (await connectToShop(value)) history.replaceState(null, '', `/#shop=${value}`);
+    })} />}
+    </div>
+    <div id="shop-panel" role="tabpanel" aria-label={t("Shop dashboard")} hidden={role !== 'shop'}>
+    {role === 'shop' && (showAccount ? <div className="setup-wrap"><AccountForm account={identity} mode={authMode} setMode={setAuthMode} busy={busy} submit={(mode, data) => void perform(() => authenticate(mode, data))} /></div>
     : officeInvite ? <div className="setup-wrap"><section className="setup-card"><h1>{t("Join your office")}</h1><p>{t('Accept the invitation as {email} to send requests to the office printer.', { email: identity?.email ?? '' })}</p><button className="primary full" disabled={busy} onClick={() => void perform(async () => {
       const office = await api<Shop>('office/join', undefined, { invite: officeInvite });
       resetCustomer(true);
@@ -498,10 +721,10 @@ export default function Home() {
     })}>{t("Accept office invitation")}</button><button className="text-button" onClick={() => { setOfficeInvite(''); history.replaceState(null, '', location.pathname); }}>{t("Cancel")}</button></section></div>
     : !owned ? <div className="setup-wrap">
       {offices.length > 0 && <section className="setup-card office-list"><h2>{t("Your offices")}</h2>{offices.map(office => <a key={office.code} href={`/#shop=${office.code}`} onClick={event => { event.preventDefault(); resetCustomer(true); setShop(office); setCode(office.code); history.replaceState(null, '', `/#shop=${office.code}`); }}>{office.name}</a>)}</section>}
-      <ProfileForm busy={busy} submit={saveProfile} />
+      <ProfileForm busy={busy || googleLocating} submit={saveProfile} initialLocation={googleLocation} locationAttempted={locationAttempted} />
       {identity?.google && <GoogleLink>{t("Link a Google account")}</GoogleLink>}
     </div>
-    : <><div className="dashboard-heading"><div><div className="eyebrow">{t("YOUR PRINT COUNTER")}</div><h1>{owned.name}</h1><p className="muted">{owned.open ? t(owned.autoPrint ? 'Automatic printing is enabled.' : 'Approve requests to print from this computer.') : t("The counter is closed. Your QR stays the same.")}</p></div><div className="dashboard-tools"><button className="secondary" onClick={() => void perform(async () => { if (!('Notification' in window)) throw new Error('Desktop notifications are unavailable in this browser.'); const permission = await Notification.requestPermission(); setNotification(permission === 'granted'); if (permission !== 'granted') setNotice('Desktop notifications are blocked. New requests still appear here.'); })}><Bell size={16} />{notification ? t("Notifications on") : t("Enable notifications")}</button><button className="secondary" disabled={busy} onClick={() => { setDashboardView('profile'); setEditingProfile(true); }}><Settings size={16} />{t("Counter settings")}</button><button className="text-button" disabled={busy} onClick={() => counterSettings({ open: !owned.open })}>{owned.open ? t("Close counter") : t("Open counter")}</button></div></div>
+    : <><div className="dashboard-heading"><div><h1>{owned.name}</h1><p className="muted">{owned.open ? t(owned.autoPrint ? 'Automatic printing is enabled.' : 'Approve requests to print from this computer.') : t("The counter is closed. Your QR stays the same.")}</p></div><div className="dashboard-tools"><button className="secondary" onClick={() => void perform(async () => { if (!('Notification' in window)) throw new Error('Desktop notifications are unavailable in this browser.'); const permission = await Notification.requestPermission(); setNotification(permission === 'granted'); if (permission !== 'granted') setNotice('Desktop notifications are blocked. New requests still appear here.'); })}><Bell size={16} />{notification ? t("Notifications on") : t("Enable notifications")}</button><button className="secondary" disabled={busy} onClick={() => { setDashboardView('profile'); setEditingProfile(true); }}><Settings size={16} />{t("Counter settings")}</button><button className="text-button" disabled={busy} onClick={() => counterSettings({ open: !owned.open })}>{owned.open ? t("Close counter") : t("Open counter")}</button></div></div>
     <nav className="dashboard-navigation" aria-label={t('Shop dashboard sections')}>
       {(Object.entries(dashboardViews) as [DashboardView, string][]).map(([view, label]) =>
         <button type="button" className="secondary" key={view} aria-pressed={dashboardView === view}
@@ -512,27 +735,34 @@ export default function Home() {
         : <ProfileSummary profile={owned} email={identity?.email ?? ''} edit={() => setEditingProfile(true)} busy={busy} />}
       {owned.kind === 'office' && <OfficeMembers />}
       {identity?.google && <GoogleLink>{t("Link a Google account")}</GoogleLink>}
-    </div> : dashboardView === 'reports' ? <PrintReports key={owned.code} /> : <div className="dashboard-grid"><aside className="queue-panel"><div className="queue-heading"><h2>{t("Print requests")}</h2><span>{t('{count} new', { count: pending })}</span></div><div className="queue-list">{visibleJobs.length ? [...visibleJobs].reverse().map(item => <button className={`queue-item ${picked?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelected(item.id)}><div><strong>{t("Serial number {code}", { code: item.code })}</strong><span className={`status-dot ${item.status}`} /></div><p>{t("{count} pages", { count: item.pages ?? 0 })} · {item.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(item.settings.copies)}×</p><span className={`status-label ${item.status}`}>{t(labels[item.status])}</span></button>) : <div className="empty-queue"><Printer size={29} /><strong>{t("All quiet at the counter.")}</strong><p>{t("New requests appear here automatically.")}</p></div>}</div><div className="shop-qr"><div className="qr-heading"><QrCode size={16} /><strong>{t("Scan to print")}</strong></div>{invite && <div className="qr-code"><QRCodeSVG value={invite} size={144} level="M" marginSize={2} /></div>}<strong className="shop-code">{owned.code}</strong><p>{t("This QR stays the same when you close or reopen the counter.")}</p><button className="text-button" onClick={() => void perform(async () => { await navigator.clipboard.writeText(invite); setNotice('Customer link copied.'); })}>{t("Copy customer link")} <ArrowRight size={13} /></button></div></aside><section className="workspace">
+    </div> : dashboardView === 'reports' ? <PrintReports key={owned.code} /> : <div className="dashboard-grid"><aside className="queue-panel"><div className="queue-heading"><h2>{t("Print requests")}</h2><span>{t('{count} new', { count: pending })}</span></div><div className="queue-list">{visibleJobs.length ? [...visibleJobs].reverse().map(item => <button className={`queue-item ${picked?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelected(item.id)}><div><strong>{t("Serial number {code}", { code: item.code })}</strong><span className={`status-dot ${item.status}`} /></div><p>{t("{count} pages", { count: item.pages ?? 0 })} · {item.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(item.settings.copies)}×</p><span className={`status-label ${item.status}`}>{t(labels[item.status])}</span></button>) : <div className="empty-queue"><Printer size={29} /><strong>{t("All quiet at the counter.")}</strong><p>{t("New requests appear here automatically.")}</p></div>}</div><ShopQR code={owned.code} name={owned.name} link={invite} /></aside><section className="workspace">
       <section className="printer-panel">
         <h2><Printer size={18} /> {t("Shop printer")}</h2>
-        {printer ? <div className="printer-connection"><p role="status">{t("Connected to")} <strong>{printer}</strong></p><button className="text-button" disabled={busy} onClick={() => { if (owned.autoPrint) counterSettings({ autoPrint: false }); disconnectPrinter(); }}>{t("Disconnect printer")}</button></div> : <>
-          <p className="muted">{printerKey ? t("Scaprin Print is disconnected. Start the Windows app and select your printer.") : t("Connect a Windows printer to print directly from this dashboard.")}</p>
-          <a className="secondary" href={printerDownload} download>{t("Download Scaprin Print for Windows")}</a>
-          <p className="fine-print">{t("Run Scaprin Print Setup with an internet connection. When Scaprin Print opens, select your printer and copy its connection key. Allow device access if your browser asks.")}</p>
-          <form className="printer-connection" onSubmit={event => {
-            event.preventDefault();
-            void perform(async () => { await connectPrinter(connectionKey); setConnectionKey(''); });
-          }}>
-            <label>{t("Connection key")}<input type="password" autoComplete="off" maxLength={64} value={connectionKey} onChange={event => setConnectionKey(event.target.value)} required /></label>
-            <button className="primary" disabled={busy}>{t("Connect printer")}</button>
-          </form>
-        </>}
-        <label className="check-row"><input type="checkbox" checked={owned.autoPrint} disabled={busy || (!owned.autoPrint && (!owned.open || !printer))} onChange={event => counterSettings({ autoPrint: event.target.checked })} /> {t("Automatic printing")}</label>
-        <p className="fine-print">{owned.autoPrint ? t("Keep Scaprin Print open and your laptop awake. You can minimize or close this dashboard.") : t("Keep Scaprin Print and this dashboard open. Requests are sent using their selected print settings.")}</p>
+        <p className="printer-state" data-online={owned.stationOnline && !!owned.printerSizes.length || !!printer} role="status">
+          {t(owned.stationOnline && owned.printerSizes.length || printer ? 'Connected' : 'Offline')}
+        </p>
+        {owned.stationPaired && !!owned.printerSizes.length && <p className="muted">{t('Available paper sizes')} · {owned.printerSizes.join(', ')}</p>}
+        {printer && !owned.stationPaired && <p className="muted">{printer}</p>}
+        <div className="printer-controls">
+          <a className="secondary" href={printerDownload} download>{t('Download Scaprin Print for Windows')}</a>
+          {(!owned.stationPaired || !owned.stationOnline) && <button className="primary" disabled={busy} onClick={connectPrinter}>{t('Connect')}</button>}
+          {owned.stationPaired && <button className="text-button" disabled={busy} onClick={() => counterSettings({ disconnect: true })}>{t('Disconnect printer')}</button>}
+        </div>
+        <form className="auto-print-settings" onSubmit={event => { event.preventDefault(); counterSettings({ autoPrint: true, autoPageLimit: pageLimit }); }}>
+          <h3>{t('Automatic printing')}</h3>
+          <p className="muted">{t('The limit applies across all unapproved requests in a rolling hour, including copies. Larger jobs wait for your approval.')}</p>
+          {owned.autoPrint
+            ? <><p>{t('{count} pages per hour without approval', { count: owned.autoPageLimit })}</p><button className="secondary" type="button" disabled={busy} onClick={() => counterSettings({ autoPrint: false })}>{t('Turn off automatic printing')}</button></>
+            : <><label>{t('Pages per hour without approval')}<input type="number" min="1" max="10" required value={pageLimit} onChange={event => setPageLimit(Number(event.target.value))} /></label>
+              <button className="secondary" disabled={busy || !owned.open || !owned.stationOnline || !owned.printerSizes.length}>{t('Enable automatic printing')}</button></>}
+        </form>
       </section>
       {printStatus && <p className="print-status" role="status">{t(printStatus)}</p>}
-      <div className={`notification-banner ${notice ? '' : 'quiet'}`} role="status"><Bell size={17} />{t(notice || (owned.open ? 'Waiting for the next print.' : 'Open the counter to receive new requests.'))}{notice && <button className="icon-button" aria-label={t("Dismiss notification")} onClick={() => setNotice('')}><X size={15} /></button>}</div>{picked && ['pending', 'printing'].includes(picked.status) ? <div className="request-workspace">{(!owned.autoPrint && (!picked.received || !localDocument(picked.id))) && <div className="soft-note" role="status"><p>{t(transfer.states[picked.id] || 'File is missing from this browser. Keep the customer tab open to transfer again.')}</p><button className="secondary" onClick={() => transfer.retry(picked.id)}>{t("Retry transfer")}</button></div>}{owned.autoPrint ? <div className="soft-note"><p>{t('The Windows app receives files while automatic printing is on.')}</p></div> : <Preview key={picked.id} job={picked} />}<div className="request-details"><section className="detail-card"><div className="detail-title"><h2>{t("Serial number {code}", { code: picked.code })}</h2><span className={`status-label ${picked.status}`}>{t(labels[picked.status])}</span></div><dl><div><dt>{t("File")}</dt><dd>{picked.name}</dd></div><div><dt>{t("Pages")}</dt><dd>{digits(picked.pages)}</dd></div><div><dt>{t("Colour")}</dt><dd>{picked.settings.colour === 'bw' ? t("Black & white") : t("Colour")}</dd></div><div><dt>{t("Sides")}</dt><dd>{picked.settings.sides === 'single' ? t("Single") : t("Double")}</dd></div><div><dt>{t("Page range")}</dt><dd>{picked.settings.range === 'all' ? t("All pages") : digits(picked.settings.range)}</dd></div><div><dt>{t("Copies")}</dt><dd>{digits(picked.settings.copies)}</dd></div><div className="total-detail"><dt>{t("Estimated cost")}</dt><dd>{money(picked.total, language)}</dd></div></dl></section><section className={`edit-card ${picked.allowEdit ? 'enabled' : ''}`}><span className="edit-icon">{picked.allowEdit ? <Download size={20} /> : <LockKeyhole size={20} />}</span><strong>{picked.allowEdit ? t("Editing allowed by customer") : t("Download button is locked")}</strong><p>{picked.allowEdit ? t("Download the original, then rotate, crop or edit it in any app. Print the edited file from that app.") : t("The customer needs to enable the app’s download and edit button.")}</p><button className="secondary full" disabled={!picked.allowEdit || !picked.received || !localDocument(picked.id) || busy} onClick={() => void download(picked)}><Download size={16} /> {t("Edit file · download")}</button></section><div className="print-actions">{picked.status === 'pending' ? <>
-      {!owned.autoPrint && <button className="primary full" disabled={busy || !printer || !picked.received || !localDocument(picked.id)} onClick={() => void shopAction(picked, 'approve')}><Printer size={18} /> {t("Approve and print")}</button>}
+      <div className={`notification-banner ${notice ? '' : 'quiet'}`} role="status"><Bell size={17} />{t(notice || (owned.open ? 'Waiting for the next print.' : 'Open the counter to receive new requests.'))}{notice && <button className="icon-button" aria-label={t("Dismiss notification")} onClick={() => setNotice('')}><X size={15} /></button>}</div>{picked && ['pending', 'printing'].includes(picked.status) ? <div className="request-workspace">{(!owned.stationPaired && (!picked.received || !localDocument(picked.id))) && <div className="soft-note request-recovery" role="status"><p>{t(transfer.states[picked.id] || 'File is missing from this browser. Keep the customer tab open to transfer again.')}</p><button className="secondary" onClick={() => transfer.retry(picked.id)}>{t("Retry transfer")}</button></div>}{owned.stationPaired ? <div className="soft-note"><p>{t('Scaprin Print receives files in the background.')}</p></div> : <Preview key={picked.id} job={picked} />}<div className="request-details"><section className="detail-card"><div className="detail-title"><h2>{t("Serial number {code}", { code: picked.code })}</h2><span className={`status-label ${picked.status}`}>{t(labels[picked.status])}</span></div><dl><div><dt>{t("File")}</dt><dd>{picked.name}</dd></div><div><dt>{t("Paper size")}</dt><dd>{picked.paper}</dd></div><div><dt>{t("Pages")}</dt><dd>{digits(picked.pages)}</dd></div><div><dt>{t("Colour")}</dt><dd>{picked.settings.colour === 'bw' ? t("Black & white") : t("Colour")}</dd></div><div><dt>{t("Sides")}</dt><dd>{picked.settings.sides === 'single' ? t("Single") : t("Double")}</dd></div><div><dt>{t("Page range")}</dt><dd>{picked.settings.range === 'all' ? t("All pages") : digits(picked.settings.range)}</dd></div><div><dt>{t("Copies")}</dt><dd>{digits(picked.settings.copies)}</dd></div><div className="total-detail"><dt>{t("Estimated cost")}</dt><dd>{money(picked.total, language)}</dd></div></dl></section><section className={`edit-card ${picked.allowEdit ? 'enabled' : ''}`}><span className="edit-icon">{picked.allowEdit ? <Download size={20} /> : <LockKeyhole size={20} />}</span><strong>{picked.allowEdit ? t("Editing allowed by customer") : t("Download button is locked")}</strong><p>{picked.allowEdit ? t("Download the original, then rotate, crop or edit it in any app. Print the edited file from that app.") : t("The customer needs to enable the app’s download and edit button.")}</p><button className="secondary full" disabled={!picked.allowEdit || !picked.received || busy || (owned.stationPaired ? !owned.stationOnline || picked.downloadRequested : !localDocument(picked.id))} onClick={() => void download(picked)}><Download size={16} /> {t("Edit file · download")}</button></section><div className="print-actions">{picked.status === 'pending' ? <>
+      <button className="primary full" disabled={busy || picked.operatorApproved || !picked.received || (owned.stationPaired
+        ? !owned.paperSizes.includes(picked.paper) : !printer || !localDocument(picked.id))}
+        onClick={() => void shopAction(picked, 'approve')}><Printer size={18} /> {t(picked.operatorApproved ? 'Approved for printing' : 'Approve and print')}</button>
+      {owned.stationPaired && !owned.paperSizes.includes(picked.paper) && <p className="field-error">{t('This size printer is not available.')}</p>}
       <button className="secondary full danger-text" disabled={busy} onClick={() => void shopAction(picked, 'reject')}>{t("Reject request")}</button>
     </> : <>
       <p className="fine-print" role="status">{t(picked.dispatchState === 'failed'
@@ -540,7 +770,11 @@ export default function Home() {
         : picked.canRetryPrint
           ? 'Windows has not confirmed completion. Check the printer queue before trying again.'
           : 'The customer will see Ready to collect when Windows reports that printing is complete.')}</p>
-      {picked.canRetryPrint && !owned.autoPrint && <button className="secondary full" disabled={busy || !printer || !picked.received || !localDocument(picked.id)} onClick={() => void shopAction(picked, 'retry')}>{t("Print again")}</button>}
-    </>}<p className="fine-print"><ShieldCheck size={15} /> {t("Files stay on the devices. A receiving browser can save file contents outside this app; the download switch controls the app’s button. Delete any saved copies after printing.")}</p></div></div></div> : <div className="workspace-empty"><span><Printer size={40} /></span><h2>{picked ? t(labels[picked.status]) : t("A clear counter. A fresh start.")}</h2>{picked ? <><p><strong>{t("Serial number {code}", { code: picked.code })}</strong></p><p>{t("This request is closed. The app has released its local copy.")}</p></> : <p>{t("Share the shop QR with your customers. Select a request here to preview, approve and print.")}</p>}<div className="empty-features"><span><ShieldCheck size={17} /> {t("Customer controls")}</span><span><Check size={17} /> {t("Approve before printing")}</span></div></div>}</section></div>}</>}
-  </main><footer><span className="footer-brand">{brandName}</span><span>{t("Scan to Print")}</span><span><LockKeyhole size={12} /> {t("Your permission is part of the process.")}</span></footer>{scanner && <QrScanner onClose={() => setScanner(false)} onScan={value => { setScanner(false); let scanned = value; try { const parsed = new URL(value); if (parsed.origin !== location.origin) throw new Error(); scanned = new URLSearchParams(parsed.hash.slice(1)).get('shop') || ''; } catch { if (!/^[A-F0-9]{10}$/i.test(value)) { setError('Scan a shop QR from this website.'); return; } } setCode(scanned); void perform(async () => { await connectToShop(scanned); }); }} />}</>;
+      {picked.canRetryPrint && <button className="secondary full" disabled={busy || !picked.received || (owned.stationPaired ? !owned.paperSizes.includes(picked.paper) : !printer || !localDocument(picked.id))} onClick={() => void shopAction(picked, 'retry')}>{t("Print again")}</button>}
+    </>}<p className="fine-print"><ShieldCheck size={15} /> {t("The download button follows the customer’s permission. Delete saved copies after printing.")}</p></div></div></div> : picked ? <p className="soft-note">{t("Serial number {code}", { code: picked.code })} · {t(labels[picked.status])}</p> : null}</section></div>}</>)}
+    </div>
+  </main><footer><span className="footer-brand">{brandName}</span><span>{t("Scan to Print")}</span><span><LockKeyhole size={12} /> {t("Your permission is part of the process.")}</span></footer>{scanner && <QrScanner
+    onClose={() => { setScanner(false); scanButton.current?.focus(); }}
+    onEnterCode={() => { setScanner(false); codeInput.current?.focus(); }}
+    onScan={value => { setScanner(false); let scanned = value; try { const parsed = new URL(value); if (parsed.origin !== location.origin) throw new Error(); scanned = new URLSearchParams(parsed.hash.slice(1)).get('shop') || ''; } catch { if (!/^[A-F0-9]{10}$/i.test(value)) { setError('Scan a shop QR from this website.'); return; } } setCode(scanned); void perform(async () => { await connectToShop(scanned); }); }} />}</>;
 }

@@ -4,7 +4,8 @@ OutFile "${OUTPUT}"
 RequestExecutionLevel user
 CRCCheck force
 SetCompressor /SOLID lzma
-ShowInstDetails show
+SetCompressorDictSize 16
+ShowInstDetails hide
 AutoCloseWindow true
 InstallDir "$LOCALAPPDATA\Programs\Scaprin Print"
 
@@ -37,19 +38,24 @@ Function .onInit
 FunctionEnd
 
 Section "Scaprin Print"
-  InitPluginsDir
-  SetOutPath "$PLUGINSDIR"
-  File "install-printer.ps1"
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\install-printer.ps1" -ArchiveUrl "${ARCHIVE_URL}" -ExpectedHash "${ARCHIVE_SHA256}" -PackagePath "${AppDir}"'
-  Pop $0
-  ${If} $0 != "0"
-    MessageBox MB_ICONSTOP "Scaprin Print could not be installed. Check your internet connection and the setup details, then run this installer again."
+  SetOutPath "${AppDir}"
+  IfFileExists "${AppDir}\.installed" installed
+  File /r "${SOURCE}/*"
+  IfErrors failed
+  FileOpen $0 "${AppDir}\.installed" w
+  IfErrors failed
+  FileWrite $0 "${VERSION}"
+  FileClose $0
+  Goto installed
+
+  failed:
+    MessageBox MB_ICONSTOP "Scaprin Print could not be installed. Check your disk space and try again."
     SetErrorLevel 1
     Abort
-  ${EndIf}
 
-  SetOutPath "${AppDir}"
+  installed:
   CreateShortCut "$SMPROGRAMS\Scaprin Print.lnk" "${AppExe}"
+  CreateShortCut "$SMSTARTUP\Scaprin Print.lnk" "${AppExe}" "--background"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UninstallKey}" "DisplayName" "Scaprin Print"
   WriteRegStr HKCU "${UninstallKey}" "DisplayVersion" "${VERSION}"
@@ -65,6 +71,7 @@ Section "Uninstall"
   SetShellVarContext current
   StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Scaprin Print"
   Delete "$SMPROGRAMS\Scaprin Print.lnk"
+  Delete "$SMSTARTUP\Scaprin Print.lnk"
   DeleteRegKey HKCU "${UninstallKey}"
   RMDir /r /REBOOTOK "$INSTDIR\packages"
   Delete /REBOOTOK "$INSTDIR\Uninstall.exe"

@@ -15,6 +15,7 @@ export type PrintOutput = {
   paper: string;
   sides: Job['settings']['sides'];
   colour: Job['settings']['colour'];
+  sheetCount: number;
 };
 
 function imageData(image: Blob) {
@@ -76,5 +77,5 @@ export async function preparePrintOutput(job: Job, signal: AbortSignal): Promise
   .local-word-page { width: 100%; align-self: flex-start; overflow: hidden; }
   .local-word-page section.docx { width: 100% !important; height: auto !important; min-height: 0 !important; margin: 0 !important; box-shadow: none !important; }
 </style></head><body>${sheets.join('')}</body></html>`;
-  return { html, images, paper, sides: job.settings.sides, colour: job.settings.colour };
+  return { html, images, paper, sides: job.settings.sides, colour: job.settings.colour, sheetCount: sheets.length };
 }

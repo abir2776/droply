@@ -16,17 +16,15 @@
         <option value="bn" lang="bn">বাংলা</option>
       </select>
     </header>
-    <p id="intro">Choose the printer connected to this computer. Keep this app running while you use the Scaprin shop dashboard.</p>
+    <p id="intro">Assign a Windows printer to each paper size you offer.</p>
     <form>
-      <label id="printer-label" for="printer">Windows printer</label>
-      <select id="printer" required></select>
+      <div id="assignments"></div>
       <div class="actions">
-        <button id="save" type="submit">Use this printer</button>
+        <button id="save" type="submit">Save printers</button>
         <button id="refresh" type="button">Refresh printers</button>
       </div>
     </form>
-    <p id="pair">Copy the connection key and paste it into Connect printer on your shop dashboard.</p>
-    <button id="copy" type="button">Copy connection key</button>
+    <p id="pair">On your shop dashboard, choose Connect and confirm here. Closing this window keeps Scaprin Print in the system tray.</p>
     <p id="status" role="status" aria-live="polite"></p>
   </main>
 </body>

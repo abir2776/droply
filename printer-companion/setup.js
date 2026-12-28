@@ -1,100 +1,90 @@
-const select = document.getElementById('printer');
+const assignments = document.getElementById('assignments');
 const languageSelect = document.getElementById('language');
 const save = document.getElementById('save');
-const copy = document.getElementById('copy');
 const status = document.getElementById('status');
+const sizes = ['A4', 'A3', 'Letter', 'Legal'];
 
 const text = {
   en: {
     language: 'Language',
-    intro: 'Choose the printer connected to this computer. Keep this app running while you use the Scaprin shop dashboard.',
-    'printer-label': 'Windows printer',
-    save: 'Use this printer',
+    intro: 'Assign a Windows printer to each paper size you offer. Load the matching paper in each printer.',
+    save: 'Save printers',
     refresh: 'Refresh printers',
-    pair: 'Copy the connection key and paste it into Connect printer on your shop dashboard.',
-    copy: 'Copy connection key',
-    placeholder: 'Choose a physical printer',
-    found: 'Select your printer and save before connecting the dashboard.',
-    unavailable: 'No physical printers were found. Install the printer in Windows, then refresh.',
-    saved: 'Printer saved. Copy the connection key and open the shop dashboard.',
-    copied: 'Connection key copied.',
-    error: 'Could not finish printer setup. Check your Windows printer and try again.',
+    pair: 'On your shop dashboard, choose Connect and confirm here. Closing this window keeps Scaprin Print in the system tray.',
+    placeholder: 'Unavailable',
+    unavailable: 'No physical printers were found. Install a Windows printer, then refresh.',
+    saved: 'Printer assignments saved.',
+    error: 'Could not save printer assignments.',
   },
   bn: {
     language: 'ভাষা',
-    intro: 'এই কম্পিউটারে সংযুক্ত প্রিন্টারটি বেছে নিন। Scaprin-এর দোকানের ড্যাশবোর্ড ব্যবহারের সময় এই অ্যাপটি চালু রাখুন।',
-    'printer-label': 'উইন্ডোজ প্রিন্টার',
-    save: 'এই প্রিন্টার ব্যবহার করুন',
+    intro: 'যেসব মাপে প্রিন্ট করবেন, প্রতিটি মাপের জন্য একটি উইন্ডোজ প্রিন্টার বেছে নিন। প্রিন্টারে সেই মাপের কাগজ রাখুন।',
+    save: 'প্রিন্টার সংরক্ষণ করুন',
     refresh: 'প্রিন্টারের তালিকা রিফ্রেশ করুন',
-    pair: 'সংযোগ কী কপি করে দোকানের ড্যাশবোর্ডের ‘প্রিন্টার সংযোগ করুন’ অংশে পেস্ট করুন।',
-    copy: 'সংযোগ কী কপি করুন',
-    placeholder: 'একটি ফিজিক্যাল প্রিন্টার বেছে নিন',
-    found: 'ড্যাশবোর্ড সংযোগের আগে প্রিন্টার বেছে নিয়ে সংরক্ষণ করুন।',
-    unavailable: 'কোনো ফিজিক্যাল প্রিন্টার পাওয়া যায়নি। উইন্ডোজে প্রিন্টার ইনস্টল করে তালিকা রিফ্রেশ করুন।',
-    saved: 'প্রিন্টার সংরক্ষণ হয়েছে। সংযোগ কী কপি করে দোকানের ড্যাশবোর্ড খুলুন।',
-    copied: 'সংযোগ কী কপি হয়েছে।',
-    error: 'প্রিন্টার সেটআপ সম্পন্ন হয়নি। উইন্ডোজের প্রিন্টার পরীক্ষা করে আবার চেষ্টা করুন।',
+    pair: 'দোকানের ড্যাশবোর্ডে সংযোগ করুন চেপে এখানে অনুমোদন দিন। এই উইন্ডো বন্ধ করলেও অ্যাপটি সিস্টেম ট্রেতে চলবে।',
+    placeholder: 'পাওয়া যাচ্ছে না',
+    unavailable: 'কোনো প্রিন্টার পাওয়া যায়নি। উইন্ডোজে প্রিন্টার ইনস্টল করে তালিকা রিফ্রেশ করুন।',
+    saved: 'প্রিন্টারের মাপ সংরক্ষণ করা হয়েছে।',
+    error: 'প্রিন্টারের মাপ সংরক্ষণ করা যায়নি।',
   },
 };
 
-let current = ['en', 'bn'].includes(localStorage.getItem('scaprin-printer-language'))
-  ? localStorage.getItem('scaprin-printer-language')
-  : navigator.language.startsWith('bn') ? 'bn' : 'en';
+let language = localStorage.getItem('scaprin-printer-language');
+if (!['en', 'bn'].includes(language)) language = navigator.language.startsWith('bn') ? 'bn' : 'en';
 let message = '';
 let details = '';
 
 function renderLanguage() {
-  document.documentElement.lang = current;
-  languageSelect.value = current;
-  languageSelect.setAttribute('aria-label', text[current].language);
-  for (const id of ['intro', 'printer-label', 'save', 'refresh', 'pair', 'copy']) {
-    document.getElementById(id).textContent = text[current][id];
-  }
-  if (select.options.length) select.options[0].text = text[current].placeholder;
-  status.textContent = message === 'error' && current === 'en' ? details : text[current][message] || '';
+  document.documentElement.lang = language;
+  languageSelect.value = language;
+  languageSelect.setAttribute('aria-label', text[language].language);
+  for (const id of ['intro', 'save', 'refresh', 'pair']) document.getElementById(id).textContent = text[language][id];
+  for (const select of assignments.querySelectorAll('select')) select.options[0].text = text[language].placeholder;
+  status.textContent = message === 'error' && language === 'en' ? details : text[language][message] || '';
 }
 
-function showStatus(key) {
-  message = key;
-  renderLanguage();
-}
-
-async function show(action) {
+async function run(action) {
   try {
     await action();
   } catch (error) {
     details = error.message;
-    showStatus('error');
+    message = 'error';
   }
+  renderLanguage();
 }
 
 async function refresh() {
   const { printers, selected } = await window.scaprinPrinter.printers();
-  select.replaceChildren(new Option(text[current].placeholder, ''));
-  for (const printer of printers) select.add(new Option(printer.displayName || printer.name, printer.name));
-  select.value = printers.some(printer => printer.name === selected) ? selected : '';
-  save.disabled = !printers.length;
-  copy.disabled = !select.value;
-  showStatus(printers.length ? 'found' : 'unavailable');
+  assignments.replaceChildren();
+  for (const size of sizes) {
+    const label = document.createElement('label');
+    label.textContent = size;
+    const select = document.createElement('select');
+    select.name = size;
+    select.add(new Option(text[language].placeholder, ''));
+    for (const printer of printers) select.add(new Option(printer.displayName || printer.name, printer.name));
+    select.value = printers.some(printer => printer.name === selected[size]) ? selected[size] : '';
+    label.append(select);
+    assignments.append(label);
+  }
+  save.disabled = false;
+  message = printers.length ? '' : 'unavailable';
 }
 
 languageSelect.addEventListener('change', () => {
-  current = languageSelect.value;
-  localStorage.setItem('scaprin-printer-language', current);
+  language = languageSelect.value;
+  localStorage.setItem('scaprin-printer-language', language);
   renderLanguage();
 });
 document.querySelector('form').addEventListener('submit', event => {
   event.preventDefault();
-  void show(async () => {
-    await window.scaprinPrinter.choose(select.value);
-    copy.disabled = false;
-    showStatus('saved');
-  });
+  const data = [...new FormData(event.currentTarget)].filter(([, value]) => value);
+  save.disabled = true;
+  void run(async () => {
+    await window.scaprinPrinter.choose(Object.fromEntries(data));
+    message = 'saved';
+  }).finally(() => { save.disabled = false; });
 });
-document.getElementById('refresh').addEventListener('click', () => void show(refresh));
-copy.addEventListener('click', () => void show(async () => {
-  await window.scaprinPrinter.copy();
-  showStatus('copied');
-}));
+document.getElementById('refresh').addEventListener('click', () => void run(refresh));
 renderLanguage();
-void show(refresh);
+void run(refresh);

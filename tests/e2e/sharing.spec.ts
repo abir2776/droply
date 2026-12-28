@@ -7,6 +7,8 @@ import type { PrintOutput } from '../../lib/print-output';
 import { BarcodeFormat, BinaryBitmap, DecodeHintType, HybridBinarizer, MultiFormatReader, RGBLuminanceSource } from '@zxing/library';
 
 async function register(page: Page, email = `operator-${randomBytes(7).toString('hex')}@example.com`) {
+  const owners = page.getByRole('button', { name: 'For shop owners', exact: true });
+  if (await owners.isVisible()) await owners.click();
   await page.getByRole('button', { name: 'Register', exact: true }).first().click();
   await page.getByLabel('Email', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill('Scaprin-test-4x9&password');
@@ -17,13 +19,13 @@ async function register(page: Page, email = `operator-${randomBytes(7).toString(
 const bridgeKey = 'ab'.repeat(32);
 
 async function pairPrinter(operator: Page) {
-  await operator.getByLabel('Connection key').fill(bridgeKey);
-  await operator.getByRole('button', { name: 'Connect printer', exact: true }).click();
+  await operator.evaluate(key => localStorage.setItem('scaprin-printer-key', key), bridgeKey);
+  await operator.reload();
   await expect(operator.getByText('Test physical printer', { exact: true })).toBeVisible();
 }
 
 async function openCounter(browser: Browser, office = false, pair = true) {
-  const operatorContext = await browser.newContext();
+  const operatorContext = await browser.newContext({ permissions: ['geolocation'], geolocation: { latitude: 23.75, longitude: 90.40 } });
   const customerContext = await browser.newContext();
   const prints: PrintOutput[] = [];
   const stations: Awaited<ReturnType<Browser['newContext']>>[] = [];
@@ -56,20 +58,32 @@ async function openCounter(browser: Browser, office = false, pair = true) {
       await route.fulfill({ status: 204, headers });
       return;
     }
-    expect(request.headers()['x-scaprin-key']).toBe(bridgeKey);
-    if (request.method() === 'POST' && request.url().endsWith('/station')) {
+    if (request.method() === 'POST' && request.url().endsWith('/pair')) {
+      const ticket = request.postDataJSON().ticket;
+      const redeemed = await operatorContext.request.post('/api/print/station/pair', {
+        headers: { Authorization: `Bearer ${ticket}` },
+      });
+      expect(redeemed.ok()).toBe(true);
+      const { key } = await redeemed.json();
       const session = await browser.newContext();
       stations.push(session);
       await session.exposeBinding('recordPrint', (_source, output: PrintOutput) => recordPrint(output));
       await session.addInitScript(token => {
-        window.scaprinStation = { key: async () => token, print: (window as unknown as { recordPrint: typeof recordPrint }).recordPrint };
-      }, request.postDataJSON().key as string);
+        window.scaprinStation = {
+          key: async () => token, papers: async () => ['A4', 'A3'], save: async () => {},
+          print: (window as unknown as { recordPrint: typeof recordPrint }).recordPrint,
+        };
+      }, key as string);
       await (await session.newPage()).goto('/station');
-    } else if (request.method() === 'POST') await recordPrint(request.postDataJSON());
+      await route.fulfill({ headers, json: { connected: true } });
+      return;
+    }
+    expect(request.headers()['x-scaprin-key']).toBe(bridgeKey);
+    if (request.method() === 'POST') await recordPrint(request.postDataJSON());
     await route.fulfill({ headers, json: { printer: 'Test physical printer', version: 2 } });
   });
   const operator = await operatorContext.newPage(), customer = await customerContext.newPage();
-  await operator.goto('/');
+  await operator.goto('/?dashboard=1');
   await register(operator);
   if (office) await operator.getByLabel('Counter type').selectOption('office');
   await operator.getByLabel(office ? 'Office name' : 'Shop name', { exact: true }).fill('Campus Print Corner');
@@ -219,6 +233,29 @@ test('settings enforce ranges and quantities, compute prices and duplicate copie
   } finally { await peers.close(); }
 });
 
+test('mobile header fits the customer and operator controls without showing the dashboard on the public page', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/');
+  const header = page.locator('header');
+  const owners = header.getByRole('button', { name: 'For shop owners' });
+  const shopTab = header.getByRole('tab', { name: 'Shop dashboard', exact: true });
+  const language = header.getByRole('combobox', { name: 'Language' });
+  await expect(shopTab).toHaveCount(0);
+  await expect(owners).toBeInViewport({ ratio: 1 });
+  await expect(language).toBeInViewport({ ratio: 1 });
+  await owners.click();
+  await expect(shopTab).toHaveAttribute('aria-selected', 'true');
+  await register(page);
+  await language.selectOption('bn');
+  const logOut = header.getByRole('button', { name: 'লগ আউট', exact: true });
+  await expect(logOut).toBeInViewport({ ratio: 1 });
+  expect(await header.evaluate(element => {
+    const bottom = element.getBoundingClientRect().bottom;
+    return [...element.querySelectorAll('select,button')].every(control => control.getBoundingClientRect().bottom < bottom);
+  })).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
 test('mobile screens fit, scanning has code fallback and the shop QR points to its customer flow', async ({ browser }) => {
   const peers = await openCounter(browser);
   try {
@@ -241,7 +278,10 @@ test('mobile screens fit, scanning has code fallback and the shop QR points to i
     await expect(peers.customer.getByText('Transfer method', { exact: true })).toHaveCount(0);
     await peers.customer.getByRole('button', { name: 'Scan shop QR' }).click();
     await expect(peers.customer.getByRole('dialog')).toBeVisible();
+    await peers.customer.setViewportSize({ width: 568, height: 320 });
     await peers.customer.getByRole('button', { name: 'Enter a code instead' }).click();
+    await expect(peers.customer.getByLabel('Shop code')).toBeFocused();
+    await peers.customer.setViewportSize({ width: 390, height: 844 });
     await peers.customer.getByLabel('Shop code').fill('AAAAAAAAAA');
     await peers.customer.getByRole('button', { name: 'Connect to shop' }).click();
     await expect(peers.customer.locator('.alert')).toContainText('Shop code unavailable');
@@ -250,6 +290,7 @@ test('mobile screens fit, scanning has code fallback and the shop QR points to i
     await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
     await expect(peers.customer.getByText('Transfer method', { exact: true })).toHaveCount(0);
     await peers.operator.setViewportSize({ width: 390, height: 844 });
+    await peers.operator.getByRole('button', { name: 'Continue to Scaprin' }).click();
     expect(await peers.operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await peers.operator.screenshot({ path: 'test-results/droply-print-shop-mobile.png', fullPage: true });
   } finally { await peers.close(); }
@@ -464,10 +505,11 @@ test('two customers transfer separate documents to the same shop', async ({ brow
 
 
 test('background printing works with a frozen shop tab and a closed counter keeps its QR', async ({ browser }) => {
-  const peers = await openCounter(browser);
+  const peers = await openCounter(browser, false, false);
   try {
-    await peers.operator.getByLabel('Automatic printing').click();
-    await expect(peers.operator.getByLabel('Automatic printing')).toBeChecked();
+    await peers.operator.getByRole('button', { name: 'Connect', exact: true }).click();
+    await peers.operator.getByRole('button', { name: 'Enable automatic printing' }).click();
+    await expect(peers.operator.getByRole('button', { name: 'Turn off automatic printing' })).toBeVisible();
     const devTools = await peers.operatorContext.newCDPSession(peers.operator);
     await devTools.send('Page.setWebLifecycleState', { state: 'frozen' });
     await peers.customer.getByLabel('Choose print file').setInputFiles({ name: 'auto.png', mimeType: 'image/png', buffer: peers.png });
@@ -484,7 +526,7 @@ test('background printing works with a frozen shop tab and a closed counter keep
     await peers.operator.getByRole('button', { name: 'Close counter' }).click();
     await peers.operator.reload();
     await expect(peers.operator.locator('.shop-code')).toHaveText(peers.code);
-    await expect(peers.operator.getByLabel('Automatic printing')).not.toBeChecked();
+    await expect(peers.operator.getByRole('button', { name: 'Turn off automatic printing' })).toHaveCount(0);
     await peers.operator.getByRole('button', { name: 'Open counter' }).click();
     await expect(peers.operator.locator('.shop-code')).toHaveText(peers.code);
   } finally { await peers.close(); }
@@ -520,7 +562,7 @@ test('printer setup is exclusive to shop operators and opens on the first visit 
   const setup = page.getByRole('button', { name: 'Printer setup', exact: true });
   await expect(guide).toHaveCount(0);
   await expect(setup).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Shop dashboard', exact: true }).click();
+  await page.getByRole('button', { name: 'For shop owners', exact: true }).click();
   await setup.click();
   await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' }))
     .toHaveAttribute('href', '/downloads/scaprin-print-setup-x64.exe');
@@ -532,7 +574,7 @@ test('printer setup is exclusive to shop operators and opens on the first visit 
   await expect(guide).toHaveCount(0);
   await expect(setup).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Download Scaprin Print for Windows' })).toHaveCount(0);
-  await page.getByRole('tab', { name: 'Shop dashboard', exact: true }).click();
+  await page.getByRole('button', { name: 'For shop owners', exact: true }).click();
   await expect(guide).toBeVisible();
   await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('bn');
   await expect(page.locator('html')).toHaveAttribute('lang', 'bn');
@@ -618,9 +660,11 @@ test('shop owners can review and update their profile and filter completed print
     await expect.poll(() => peers.prints.length).toBe(1);
     await peers.finishPrint();
 
+    await peers.operator.setViewportSize({ width: 320, height: 640 });
     await peers.operator.getByRole('button', { name: 'Print reports', exact: true }).click();
     const report = peers.operator.getByRole('region', { name: 'Print reports', exact: true });
     await expect(report.getByRole('row', { name: new RegExp(job.code) })).toContainText('৳4.5');
+    await expect.poll(() => peers.operator.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     await expect(report.locator('.report-totals dd')).toHaveText(['1', '1', '৳4.5']);
     for (const period of ['week', 'year']) {
       await report.getByLabel('Period').selectOption(period);
@@ -632,5 +676,39 @@ test('shop owners can review and update their profile and filter completed print
     await report.getByRole('button', { name: 'Apply dates' }).click();
     await expect(report.getByText('No completed prints in this period.')).toBeVisible();
     await expect(report.locator('.report-totals dd')).toHaveText(['0', '0', '৳0']);
+  } finally { await peers.close(); }
+});
+
+test('nearby shops expose their QR and the customer can submit multiple A3 files without signing in', async ({ browser }) => {
+  const peers = await openCounter(browser, false, false);
+  try {
+    await peers.operator.getByRole('button', { name: 'Connect', exact: true }).click();
+    await expect(peers.operator.getByText('Available paper sizes · A4, A3')).toBeVisible();
+    const download = peers.operator.waitForEvent('download');
+    await peers.operator.getByRole('button', { name: 'Download shop QR' }).click();
+    const artwork = await readFile((await (await download).path())!, 'utf8');
+    for (const content of ['Campus Print Corner', 'Scan to print', 'https://scaprin.com', 'data:image/png;base64,']) expect(artwork).toContain(content);
+
+    await peers.customer.context().grantPermissions(['geolocation']);
+    await peers.customer.context().setGeolocation({ latitude: 23.76, longitude: 90.40 });
+    await peers.customer.getByRole('button', { name: 'Change shop' }).click();
+    await peers.customer.getByRole('button', { name: 'Use my location' }).click();
+    const shop = peers.customer.locator('.nearby-list li').filter({ hasText: 'Campus Print Corner' }).filter({ hasText: '1.11 km away' }).first();
+    await shop.getByRole('button', { name: 'Show QR' }).click();
+    await expect(shop.locator('svg')).toBeVisible();
+    await peers.customer.goto(`/#shop=${peers.code}`);
+    await expect(peers.customer.getByRole('tab', { name: 'Shop dashboard' })).toHaveCount(0);
+    await expect(peers.customer.getByText('৳2 / printed page')).toBeVisible();
+    await peers.customer.getByLabel('Paper size').selectOption('Legal');
+    await expect(peers.customer.getByText('This size printer is not available.')).toBeVisible();
+    await peers.customer.getByLabel('Paper size').selectOption('A3');
+    await peers.customer.getByLabel('Choose print file').setInputFiles(['Front.png', 'Back.png'].map(name => ({ name, mimeType: 'image/png', buffer: peers.png })));
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await peers.customer.getByRole('button', { name: 'Send files to shop' }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Track your files' })).toBeVisible();
+    await expect(peers.customer.locator('.batch-list li')).toHaveCount(2);
+    await peers.operator.getByRole('button', { name: 'Approve and print', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    expect(peers.prints[0].paper).toBe('A3');
   } finally { await peers.close(); }
 });

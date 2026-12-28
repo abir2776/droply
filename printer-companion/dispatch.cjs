@@ -66,10 +66,10 @@ function createDispatcher({ getPrinter, spool, monitor = monitorWindows, sendSta
     const previous = submitted.get(job.id);
     if (previous) return previous;
     const send = pending.then(async () => {
-      const printer = await getPrinter();
+      const printer = await getPrinter(job.paper);
       if (!printer) {
         void sendStatus(job, 'failed');
-        throw new Error('Choose an available physical printer in Scaprin Print.');
+        throw new Error('This size printer is not available.');
       }
       const document = `Scaprin ${job.id}`;
       const watcher = monitor(printer, document);

@@ -1,4 +1,5 @@
-import { isPdfName, printFileError } from './print-limits.mjs';
+import { isPdfName, isPresentationName, printFileError } from './print-limits.mjs';
+import { presentationPdf } from './print-client';
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
 
 export type LocalPage = { image?: Blob; html?: string };
@@ -12,7 +13,7 @@ export function localDocument(id: string) { return documents.get(id); }
 export function forgetDocument(id: string) { documents.get(id)?.dispose(); documents.delete(id); }
 export function forgetAllDocuments() { for (const id of documents.keys()) forgetDocument(id); }
 
-export async function prepareDocument(file: File): Promise<LocalDocument> {
+export async function prepareDocument(file: File, receiver?: { id: string; secret?: string }): Promise<LocalDocument> {
   const invalid = printFileError(file);
   if (invalid) throw new Error(invalid);
   const controller = new AbortController();
@@ -22,10 +23,17 @@ export async function prepareDocument(file: File): Promise<LocalDocument> {
     timer = setTimeout(() => {
       reject(new Error('Checking this file took too long. Retry or choose another file.'));
       controller.abort();
-    }, isPdfName(file.name) ? 25_000 : 15_000);
+    }, isPresentationName(file.name) ? 65_000 : isPdfName(file.name) ? 25_000 : 15_000);
   });
   try {
-    return await Promise.race([openDocument(file, signal), timeout]);
+    const open = async () => {
+      if (!isPresentationName(file.name)) return openDocument(file, signal);
+      if (!receiver) throw new Error('PowerPoint is prepared on the receiving device.');
+      const pdf = await presentationPdf(file, receiver.id, receiver.secret, signal);
+      const document = await openPdf(new File([pdf], 'slides.pdf', { type: 'application/pdf' }), signal);
+      return { ...document, file };
+    };
+    return await Promise.race([open(), timeout]);
   } finally {
     clearTimeout(timer);
   }

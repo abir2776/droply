@@ -38,6 +38,17 @@ class PrintApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()["code"]
 
+    def pair_station(self, sizes=("A4",)):
+        issue = self.post(self.owner, "/api/print/profile/station", {}).json()
+        station = Client(enforce_csrf_checks=True)
+        ticket = {"HTTP_AUTHORIZATION": f"Bearer {issue['ticket']}"}
+        redeemed = station.post("/api/print/station/pair", **ticket)
+        self.assertEqual(redeemed.status_code, 200)
+        self.assertEqual(station.post("/api/print/station/pair", **ticket).status_code, 403)
+        key = {"HTTP_AUTHORIZATION": f"Bearer {redeemed.json()['key']}"}
+        self.assertEqual(self.post(station, "/api/print/station", {"paperSizes": list(sizes)}, **key).status_code, 200)
+        return station, key
+
     def test_permanent_counter_requires_account_and_survives_login_and_reopening(self):
         self.assertEqual(self.post(self.customer, "/api/print/profile", self.profile).status_code, 401)
         code = self.create_profile()
@@ -91,12 +102,11 @@ class PrintApiTests(TestCase):
         submitted = self.post(self.customer, f"{route}/submit", settings, **auth)
         self.assertEqual(submitted.json()["total"], 9)
         self.assertEqual(self.post(self.customer, f"{route}/action", {"action": "approve"}, **auth).status_code, 409)
-        station = self.post(self.owner, "/api/print/profile/station", {}).json()
-        station_auth = {"HTTP_AUTHORIZATION": f"Bearer {station['key']}"}
-        station_client = Client(enforce_csrf_checks=True)
-        self.assertTrue(station["counter"]["autoPrint"])
+        station_client, station_auth = self.pair_station()
+        self.assertFalse(self.owner.get("/api/print/profile").json()["counter"]["autoPrint"])
         self.assertEqual(station_client.get("/api/print/station", **station_auth).json()["jobs"][0]["id"], item["id"])
-        self.assertEqual(self.post(self.owner, f"{route}/action", {"action": "approve"}).status_code, 409)
+        self.assertEqual(self.post(station_client, f"{route}/action", {"action": "approve"}, **station_auth).status_code, 409)
+        self.assertTrue(self.post(self.owner, f"{route}/action", {"action": "approve"}).json()["operatorApproved"])
         self.assertEqual(self.post(station_client, f"{route}/action", {"action": "reject"}, **station_auth).status_code, 403)
         approved = self.post(station_client, f"{route}/action", {"action": "approve"}, **station_auth).json()
         self.assertEqual(approved["status"], "printing")
@@ -108,6 +118,8 @@ class PrintApiTests(TestCase):
         self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "queued"}, **dispatch_auth).json()["status"], "printing")
         self.assertFalse(CompletedPrint.objects.exists())
         self.post(self.owner, "/api/print/profile/settings", {"autoPrint": False})
+        self.assertEqual(station_client.get("/api/print/station", **station_auth).status_code, 200)
+        self.post(self.owner, "/api/print/profile/settings", {"disconnect": True})
         self.assertEqual(station_client.get("/api/print/station", **station_auth).status_code, 403)
         self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "finished"}, **dispatch_auth).json()["status"], "ready")
         self.assertEqual(self.post(station_client, f"{route}/dispatch", {"state": "finished"}, **dispatch_auth).json()["status"], "ready")
@@ -125,6 +137,46 @@ class PrintApiTests(TestCase):
         report = self.owner.get("/api/print/profile/reports", {"period": "year"}).json()
         self.assertEqual((report["documents"], report["printedPages"], Decimal(report["income"])), (1, 4, Decimal("9")))
         self.assertEqual(report["items"][0]["code"], item["code"])
+
+    def test_batch_paper_and_quota_are_enforced_for_guest_requests(self):
+        code = self.create_profile()
+        station, auth = self.pair_station(("A3", "A4"))
+        settings = "/api/print/profile/settings"
+        self.assertEqual(self.post(self.owner, settings, {"autoPrint": True}).status_code, 400)
+        self.assertTrue(self.post(self.owner, settings, {"autoPrint": True, "autoPageLimit": 5}).json()["autoPrint"])
+        path = f"/api/print/shops/{code}/batch"
+        files = [dict(name=name, size=42, pages=pages, requestKey=str(uuid4())) for name, pages in (("a.pptx", None), ("b.png", 3))]
+        self.assertEqual(self.post(self.customer, path, {"files": files, "paper": "Legal"}).status_code, 409)
+        self.assertEqual(Job.objects.count(), 0)
+        entries = self.post(self.customer, path, {"files": files, "paper": "A3"}).json()
+        self.assertEqual(entries, self.post(self.customer, path, {"files": files, "paper": "A3"}).json())
+        self.assertEqual([job["paper"] for job in entries], ["A3", "A3"])
+        self.assertEqual(Job.objects.count(), 2)
+        actions = [f"/api/print/jobs/{job['id']}/action" for job in entries]
+        submit = {"jobs": entries, "colour": "bw", "sides": "single", "copies": 1, "range": "all", "allowEdit": False}
+        self.assertEqual(self.post(self.customer, f"{path}/submit", submit).status_code, 409)
+        for job in entries:
+            received = self.post(station, f"/api/print/jobs/{job['id']}/received", {"received": True, "pages": 3}, **auth)
+            self.assertEqual(received.status_code, 200)
+        self.assertEqual(self.post(self.customer, f"{path}/submit", submit).status_code, 200)
+        self.assertEqual(self.post(station, actions[0], {"action": "approve"}, **auth).status_code, 200)
+        self.assertEqual(self.post(station, actions[1], {"action": "approve"}, **auth).status_code, 409)
+        self.assertEqual(station.get("/api/print/station", **auth).json()["autoPagesRemaining"], 2)
+        self.assertEqual(self.post(self.owner, actions[1], {"action": "approve"}).status_code, 200)
+        self.assertEqual(self.post(station, actions[1], {"action": "approve"}, **auth).status_code, 200)
+
+    def test_nearby_only_shows_public_counters_within_five_km_and_keeps_the_first_shop_location(self):
+        origin = {"latitude": 23.75, "longitude": 90.40}
+        profile = self.post(self.owner, "/api/print/profile", {**self.profile, "location": origin}).json()
+        self.assertTrue(profile["locationSaved"])
+        changed = {"latitude": 23.90, "longitude": 90.4}
+        self.post(self.owner, "/api/print/profile", {**self.profile, "location": changed})
+        nearby = self.post(self.customer, "/api/print/nearby", {"latitude": 23.76, "longitude": 90.4}).json()
+        self.assertEqual([(item["code"], item["distance"]) for item in nearby], [(profile["code"], 1.11)])
+        self.assertNotIn("latitude", nearby[0])
+        self.assertEqual(self.post(self.customer, "/api/print/nearby", changed).json(), [])
+        self.post(self.owner, "/api/print/profile", {**self.profile, "kind": "office"})
+        self.assertEqual(self.post(self.customer, "/api/print/nearby", origin).json(), [])
 
     def test_reports_filter_on_local_completion_dates_and_only_show_owned_records(self):
         code = self.create_profile()

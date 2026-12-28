@@ -12,3 +12,6 @@ button:disabled { opacity: .55; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 header select { width: auto; margin: 0; font: inherit; }
 :lang(bn) { font-family: "Nirmala UI", "Noto Sans Bengali", Vrinda, system-ui, sans-serif; }
+#assignments { display: grid; gap: 10px; }
+#assignments label { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: center; gap: 10px; margin: 0; }
+#assignments select { margin: 0; width: 100%; }

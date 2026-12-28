@@ -33,8 +33,18 @@ export function sendToPrinter(key: string, output: PrintOutput, signal: AbortSig
   return printerRequest('/print', key, AbortSignal.any([signal, AbortSignal.timeout(90_000)]), output);
 }
 
-export function connectStation(key: string, stationKey: string) {
-  return printerRequest('/station', key, AbortSignal.timeout(15000), { key: stationKey });
+export async function pairStation(ticket: { ticket: string; name: string }) {
+  let response: Response;
+  try {
+    response = await fetch(`${address}/pair`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ticket),
+      credentials: 'omit', signal: AbortSignal.timeout(100_000),
+    });
+  } catch {
+    throw new Error('Open Scaprin Print and allow this site to access apps on your device, then try again.');
+  }
+  const result = await response.json();
+  if (!response.ok || result.connected !== true) throw new Error(result.error || 'Could not connect Scaprin Print.');
 }
 
 export function usePrinterConnection(active: boolean) {
@@ -61,20 +71,11 @@ export function usePrinterConnection(active: boolean) {
     return () => { stopped = true; controller.abort(); clearTimeout(timer); };
   }, [active, key]);
 
-  async function connect(value: string) {
-    const next = value.trim().toLowerCase();
-    if (!printerKeyPattern.test(next)) throw new Error('Paste the connection key copied from Scaprin Print.');
-    const name = await printerRequest('/status', next, AbortSignal.timeout(30_000));
-    localStorage.setItem(savedKey, next);
-    setKey(next);
-    setPrinter(name);
-  }
-
   function disconnect() {
     localStorage.removeItem(savedKey);
     setKey('');
     setPrinter(null);
   }
 
-  return { key, printer, connect, disconnect };
+  return { key, printer, disconnect };
 }

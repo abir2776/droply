@@ -7,12 +7,14 @@ from uuid import UUID
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Sum
 from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.csrf import csrf_exempt
 
 from .http import ApiError, api, bearer, limit, payload, require_account
+from .discovery import coordinates
 from .models import CompletedPrint, Counter, Invitation, Job, OfficeMember
 
 ACTIVE = ("draft", "pending", "printing")
@@ -20,7 +22,7 @@ PAPER = ("A4", "Letter", "Legal", "A3")
 COLOURS = ("bw", "colour")
 SIDES = ("single", "double")
 HOUR = timedelta(hours=1)
-JOB_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,160}\.(pdf|docx|png|jpe?g|webp)$", re.IGNORECASE)
+JOB_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,160}\.(pdf|docx|pptx?|png|jpe?g|webp)$", re.IGNORECASE)
 JOB_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -29,9 +31,13 @@ def counter_info(counter, owner=False):
         "code": counter.code, "name": counter.name, "kind": counter.kind, "open": counter.is_open,
         "paper": counter.paper, "sides": counter.sides, "defaultColour": counter.default_colour,
         "bw": float(counter.bw), "colour": float(counter.colour),
+        "paperSizes": available_sizes(counter),
     }
     if owner:
-        result.update(operator=counter.operator, phone=counter.phone, autoPrint=automatic(counter))
+        result.update(operator=counter.operator, phone=counter.phone, autoPrint=counter.auto_print,
+                      autoPageLimit=counter.auto_page_limit, stationPaired=bool(counter.station_digest),
+                      stationOnline=station_online(counter), printerSizes=counter.printer_sizes,
+                      locationSaved=counter.latitude is not None)
     return result
 
 
@@ -49,6 +55,7 @@ def info(job):
         "size": job.size, "pages": job.pages, "received": job.received, "fileError": job.file_error,
         "status": job.status, "dispatchState": job.dispatch_state, "canRetryPrint": job.status == "printing" and retryable(job, timezone.now()), "allowEdit": job.allow_edit, "total": float(job.total),
         "settings": job.settings, "paper": job.paper, "created": int(job.created.timestamp() * 1000),
+        "operatorApproved": job.operator_approved, "downloadRequested": job.download_requested,
     }
 
 
@@ -83,8 +90,23 @@ def get_owned(user):
     return counter
 
 
-def automatic(counter):
-    return bool(counter.is_open and counter.auto_print and counter.station_digest)
+def station_online(counter):
+    return bool(counter.station_digest and counter.station_seen and counter.station_seen > timezone.now() - timedelta(seconds=20))
+
+
+def available_sizes(counter):
+    if counter.station_digest:
+        return counter.printer_sizes if station_online(counter) else []
+    return [counter.paper]
+
+
+def station_receives(counter):
+    return bool(counter.is_open and counter.station_digest)
+
+
+def require_size(counter, paper):
+    if paper not in available_sizes(counter):
+        raise ApiError(409, "This size printer is not available.")
 
 
 def station_digest(secret):
@@ -97,7 +119,7 @@ def dispatch_token(job):
 
 def job_role(job, user, secret):
     digest = station_digest(secret)
-    if digest and automatic(job.counter) and secrets.compare_digest(digest, job.counter.station_digest):
+    if digest and station_receives(job.counter) and secrets.compare_digest(digest, job.counter.station_digest):
         return "station"
     if digest and secrets.compare_digest(secret, token(job)):
         if job.submitter_id is not None:
@@ -155,6 +177,11 @@ def profile(request):
         }
 
     data = payload(request)
+    location = data.get("location")
+    if location is not None:
+        if not isinstance(location, dict):
+            raise ApiError(400, "The device returned an invalid location.")
+        latitude, longitude = coordinates(location.get("latitude"), location.get("longitude"))
     fields = {
         "name": text_field(data, "name", 60, "Enter a shop or office name."),
         "operator": text_field(data, "operator", 60, "Enter the operator’s name."),
@@ -172,15 +199,17 @@ def profile(request):
         counter = Counter.objects.select_for_update().filter(owner=user).first()
         if counter is None:
             limit(request, "counter", 20)
-            counter = Counter.objects.create(owner=user, **fields)
+            counter = Counter(owner=user, **fields)
         else:
             if counter.kind != fields["kind"]:
                 close_jobs(counter)
                 counter.auto_print = False
-                counter.station_digest = None
+                counter.auto_page_limit = 0
             for key, value in fields.items():
                 setattr(counter, key, value)
-            counter.save()
+        if location is not None and counter.kind == "shop" and counter.latitude is None:
+            counter.latitude, counter.longitude = latitude, longitude
+        counter.save()
     return counter_info(counter, owner=True)
 
 
@@ -192,19 +221,31 @@ def counter_settings(request):
     if counter is None:
         raise ApiError(404, "Create your shop or office profile first.")
     data = payload(request)
-    if not data or any(key not in ("open", "autoPrint") or type(value) is not bool for key, value in data.items()):
+    if not data or set(data) - {"open", "autoPrint", "autoPageLimit", "disconnect"} or any(
+        type(data[key]) is not bool for key in ("open", "autoPrint", "disconnect") if key in data
+    ):
         raise ApiError(400, "Check your counter settings.")
     if "open" in data:
         counter.is_open = data["open"]
         if not counter.is_open:
             counter.auto_print = False
+            counter.auto_page_limit = 0
             close_jobs(counter)
     if data.get("autoPrint"):
-        raise ApiError(400, "Enable automatic printing from the updated Windows app.")
-    if not counter.is_open or data.get("autoPrint") is False:
+        pages = data.get("autoPageLimit")
+        if type(pages) is not int or not 1 <= pages <= 10:
+            raise ApiError(400, "Set an automatic print limit from 1 to 10 pages per hour.")
+        if not counter.is_open or not station_online(counter) or not counter.printer_sizes:
+            raise ApiError(409, "Connect an available printer in Scaprin Print first.")
+        counter.auto_print, counter.auto_page_limit = True, pages
+    if data.get("autoPrint") is False or data.get("disconnect"):
         counter.auto_print = False
+        counter.auto_page_limit = 0
+    if data.get("disconnect"):
         counter.station_digest = None
-    counter.save(update_fields=["is_open", "auto_print", "station_digest"])
+        counter.pairing_digest = counter.pairing_expires = counter.station_seen = None
+        counter.printer_sizes = []
+    counter.save()
     return counter_info(counter, owner=True)
 
 
@@ -212,23 +253,54 @@ def counter_settings(request):
 @transaction.atomic
 def start_station(request):
     user = require_account(request)
-    counter = Counter.objects.select_for_update().filter(owner=user, is_open=True).first()
+    counter = Counter.objects.select_for_update().filter(owner=user).first()
     if counter is None:
-        raise ApiError(409, "Open your counter before enabling automatic printing.")
+        raise ApiError(404, "Create your shop or office profile first.")
+    limit(request, "pair-station", 15)
+    ticket = secrets.token_hex(32)
+    counter.pairing_digest = station_digest(ticket)
+    counter.pairing_expires = timezone.now() + timedelta(minutes=2)
+    counter.save(update_fields=["pairing_digest", "pairing_expires"])
+    return {"ticket": ticket, "name": counter.name}
+
+
+@csrf_exempt
+@api("POST")
+@transaction.atomic
+def pair_station(request):
+    limit(request, "redeem-station", 20)
+    digest = station_digest(bearer(request))
+    counter = Counter.objects.select_for_update().filter(pairing_digest=digest, pairing_expires__gt=timezone.now()).first() if digest else None
+    if counter is None:
+        raise ApiError(403, "The printer connection expired. Select Connect again.")
     key = secrets.token_hex(32)
-    counter.auto_print, counter.station_digest = True, station_digest(key)
-    counter.save(update_fields=["auto_print", "station_digest"])
-    return {"counter": counter_info(counter, owner=True), "key": key}
+    counter.station_digest = station_digest(key)
+    counter.pairing_digest = counter.pairing_expires = counter.station_seen = None
+    counter.printer_sizes = []
+    counter.auto_print, counter.auto_page_limit = False, 0
+    counter.save()
+    return {"key": key}
 
 
-@api("GET")
+@api("GET", "POST")
 def station_queue(request):
     digest = station_digest(bearer(request))
-    counter = Counter.objects.filter(station_digest=digest, auto_print=True, is_open=True).first() if digest else None
+    counter = Counter.objects.filter(station_digest=digest).first() if digest else None
     if counter is None:
-        raise ApiError(403, "This automatic printing connection has ended.")
-    jobs = Job.objects.filter(counter=counter, status__in=("draft", "pending"), expires__gt=timezone.now())
-    return {"counter": counter_info(counter), "jobs": [info(job) for job in jobs.select_related("counter").order_by("created")]}
+        raise ApiError(403, "This printer connection has ended.")
+    now = timezone.now()
+    if request.method == "POST":
+        sizes = payload(request).get("paperSizes")
+        if not isinstance(sizes, list) or len(sizes) > len(PAPER) or any(size not in PAPER for size in sizes):
+            raise ApiError(400, "Check your paper sizes in Scaprin Print.")
+        sizes = [size for size in PAPER if size in sizes]
+        if sizes != counter.printer_sizes or not counter.station_seen or counter.station_seen <= now - timedelta(seconds=5):
+            Counter.objects.filter(pk=counter.pk, station_digest=digest).update(station_seen=now, printer_sizes=sizes)
+            counter.station_seen, counter.printer_sizes = now, sizes
+    jobs = Job.objects.filter(counter=counter, status__in=("draft", "pending", "printing"), expires__gt=now) if counter.is_open else Job.objects.none()
+    used = Job.objects.filter(counter=counter, auto_claimed_at__gt=now - HOUR).aggregate(total=Sum("auto_pages"))["total"] or 0
+    return {"counter": counter_info(counter), "jobs": [info(job) for job in jobs.select_related("counter").order_by("created")],
+            "autoPagesRemaining": max(0, counter.auto_page_limit - used) if counter.auto_print else 0}
 
 
 @csrf_exempt
@@ -236,6 +308,7 @@ def station_queue(request):
 @transaction.atomic
 def dispatch_report(request, job_id):
     secret = bearer(request)
+    lock_job_counter(job_id)
     job = Job.objects.select_for_update().filter(pk=job_id).first()
     if not job or not job.dispatch_id or not station_digest(secret) or not secrets.compare_digest(secret, dispatch_token(job)):
         raise ApiError(403, "This print dispatch is unavailable.")
@@ -333,14 +406,44 @@ def shop_jobs(request, code):
         raise ApiError(409, "This counter is closed. Ask the operator to reopen it.")
     limit(request, "draft", 30)
     data = payload(request)
+    item, status = make_draft(counter, data, request.user, now)
+    return public_job_response(item, status)
+
+
+@api("POST")
+@transaction.atomic
+def shop_batch(request, code):
+    counter = get_counter(code, lock=True)
+    may_submit(request.user, counter)
+    if not counter.is_open:
+        raise ApiError(409, "This counter is closed. Ask the operator to reopen it.")
+    limit(request, "draft-batch", 8)
+    data = payload(request, maximum=8192)
+    files = data.get("files")
+    if not isinstance(files, list) or not 2 <= len(files) <= 8 or any(not isinstance(item, dict) for item in files):
+        raise ApiError(400, "Choose between 2 and 8 files.")
+    now = timezone.now()
+    result = []
+    for entry in files:
+        job, _ = make_draft(counter, {**entry, "paper": data.get("paper", counter.paper)}, request.user, now)
+        if any(item["id"] == job.id for item in result):
+            raise ApiError(400, "Each file must have its own request key.")
+        result.append({**info(job), "token": token(job)})
+    return result
+
+
+def make_draft(counter, data, user, now):
     name, size, pages = data.get("name"), data.get("size"), data.get("pages")
     if not isinstance(name, str) or len(name) > 160 or not JOB_NAME.fullmatch(name) or re.search(r"[\ud800-\udfff]", name):
-        raise ApiError(400, "Choose a PDF, Word document or image with a valid filename.")
+        raise ApiError(400, "Choose a PDF, Word, PowerPoint or image file with a valid filename.")
     if type(size) is not int or not 1 <= size <= 20 * 1024 * 1024:
         raise ApiError(413, "File is too large. Maximum file size is 20 MB.")
-    if not valid_pages(pages) and not (pages is None and name.lower().endswith(".pdf")):
+    if not valid_pages(pages) and not (pages is None and name.lower().endswith((".pdf", ".ppt", ".pptx"))):
         raise ApiError(400, "Choose a document with 1 to 100 pages.")
-    submitter_id = request.user.pk if counter.kind == "office" else None
+    paper = data.get("paper", counter.paper)
+    if paper not in PAPER:
+        raise ApiError(400, "Choose a paper size.")
+    submitter_id = user.pk if counter.kind == "office" else None
     key = data.get("requestKey")
     if key is not None:
         try:
@@ -350,19 +453,20 @@ def shop_jobs(request, code):
             raise ApiError(400, "Invalid print request.") from None
         prior = Job.objects.filter(counter=counter, request_key=key).first()
         if prior:
-            if prior.status != "draft" or prior.expires <= now or prior.name != name or prior.size != size or (pages is not None and prior.pages != pages) or prior.submitter_id != submitter_id:
+            if prior.status != "draft" or prior.expires <= now or prior.name != name or prior.size != size or prior.paper != paper or (pages is not None and prior.pages != pages) or prior.submitter_id != submitter_id:
                 raise ApiError(409, "This request can no longer be opened. Try again.")
-            return public_job_response(prior, 200)
+            return prior, 200
+    require_size(counter, paper)
     if Job.objects.filter(counter=counter, status__in=ACTIVE, expires__gt=now).count() >= 20:
         raise ApiError(503, "This print queue is full. Try again shortly.")
     counter.sequence += 1
     counter.save(update_fields=["sequence"])
     item = Job.objects.create(
         counter=counter, submitter_id=submitter_id, number=counter.sequence, request_key=key,
-        name=name, size=size, pages=pages, expires=now + timedelta(minutes=15), paper=counter.paper,
+        name=name, size=size, pages=pages, expires=now + timedelta(minutes=15), paper=paper,
         settings={"colour": counter.default_colour, "sides": counter.sides, "range": "all", "copies": 1},
     )
-    return public_job_response(item, 201)
+    return item, 201
 
 
 def selected_pages(value, count):
@@ -382,6 +486,58 @@ def selected_pages(value, count):
     return len(result)
 
 
+def submit_job(job, data, now):
+    require_size(job.counter, job.paper)
+    if not job.received:
+        raise ApiError(409, "Keep both devices open until the file reaches the shop.")
+    colour, sides, copies, page_range, allow_edit = (data.get(key) for key in ("colour", "sides", "copies", "range", "allowEdit"))
+    if colour not in COLOURS or sides not in SIDES or type(copies) is not int or not 1 <= copies <= 20 or type(allow_edit) is not bool:
+        raise ApiError(400, "Check the print settings. Copies must be between 1 and 20.")
+    pages = selected_pages(page_range, job.pages) * copies
+    if pages > 200:
+        raise ApiError(400, "Use at most 200 printed pages including copies.")
+    job.settings = {"colour": colour, "sides": sides, "copies": copies, "range": page_range}
+    job.total = pages * getattr(job.counter, colour)
+    job.allow_edit, job.status, job.expires = allow_edit, "pending", now + HOUR
+
+
+def lock_job_counter(job_id):
+    counter_id = Job.objects.filter(pk=job_id).values_list("counter_id", flat=True).first()
+    if counter_id is not None:
+        Counter.objects.select_for_update().filter(pk=counter_id).first()
+
+
+@api("POST")
+@transaction.atomic
+def submit_batch(request, code):
+    counter = get_counter(code, lock=True)
+    may_submit(request.user, counter)
+    data, now = payload(request), timezone.now()
+    entries = data.get("jobs")
+    if not isinstance(entries, list) or not 2 <= len(entries) <= 8 or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not JOB_ID.fullmatch(entry["id"])
+        or not isinstance(entry.get("token"), str) for entry in entries
+    ):
+        raise ApiError(400, "Invalid print request.")
+    ids = [entry["id"] for entry in entries]
+    jobs = Job.objects.select_for_update().filter(counter=counter, pk__in=ids, expires__gt=now).in_bulk()
+    if len(jobs) != len(ids):
+        raise ApiError(409, "This request can no longer be opened. Try again.")
+    for entry in entries:
+        job = jobs[entry["id"]]
+        job.counter = counter
+        if job_role(job, request.user, entry["token"]) != "customer":
+            raise ApiError(403, "Only the customer can send these files.")
+    # A response lost after submission can be recovered without opening another print request.
+    if any(job.status == "draft" for job in jobs.values()):
+        for job in jobs.values():
+            if job.status != "draft" or not counter.is_open:
+                raise ApiError(409, "This request is closed.")
+            submit_job(job, data, now)
+            job.save()
+    return [info(jobs[id]) for id in ids]
+
+
 @api("GET", "POST")
 @transaction.atomic
 def job_view(request, job_id, operation=None):
@@ -389,6 +545,7 @@ def job_view(request, job_id, operation=None):
         raise ApiError(410, "Files are available only in the shop browser.")
     query = Job.objects.select_related("counter").filter(pk=job_id)
     if request.method == "POST":
+        lock_job_counter(job_id)
         query = query.select_for_update(of=("self",))
     job = query.first()
     if job is None:
@@ -413,9 +570,9 @@ def job_view(request, job_id, operation=None):
     owner = role == "shop"
     station = role == "station"
     dispatch = None
-    if station and operation != "received" and not (operation == "action" and data.get("action") == "approve"):
+    if station and operation != "received" and not (operation == "action" and data.get("action") in ("approve", "download")):
         raise ApiError(403, "This action is unavailable for this account or request.")
-    if operation == "received" and (station or (owner and not automatic(job.counter))):
+    if operation == "received" and (station or (owner and not station_receives(job.counter))):
         received, pages, error = data.get("received"), data.get("pages", job.pages), data.get("error", "")
         if type(received) is not bool or not isinstance(error, str) or len(error) > 200 or re.search(r"[\x00\ud800-\udfff]", error):
             raise ApiError(400, "Invalid receipt.")
@@ -427,32 +584,43 @@ def job_view(request, job_id, operation=None):
             job.pages = pages
         job.received, job.file_error = received, "" if received else error
     elif operation == "submit" and not owner and job.status == "draft":
-        if not job.received:
-            raise ApiError(409, "Keep both devices open until the file reaches the shop.")
-        colour, sides, copies, page_range, allow_edit = (data.get(key) for key in ("colour", "sides", "copies", "range", "allowEdit"))
-        if colour not in COLOURS or sides not in SIDES or type(copies) is not int or not 1 <= copies <= 20 or type(allow_edit) is not bool:
-            raise ApiError(400, "Check the print settings. Copies must be between 1 and 20.")
-        sheets = selected_pages(page_range, job.pages) * copies
-        if sheets > 200:
-            raise ApiError(400, "Use at most 200 printed pages including copies.")
-        job.settings = {"colour": colour, "sides": sides, "copies": copies, "range": page_range}
-        job.total = sheets * getattr(job.counter, colour)
-        job.allow_edit, job.status, job.expires = allow_edit, "pending", now + HOUR
+        submit_job(job, data, now)
     elif operation == "permission" and not owner and type(data.get("allowEdit")) is bool:
         job.allow_edit = data["allowEdit"]
+        if not job.allow_edit:
+            job.download_requested = False
     elif operation == "action":
         action = data.get("action")
         if action == "cancel" and not owner and job.status in ("draft", "pending"):
             job.status, job.expires = "cancelled", now + HOUR
         elif action == "reject" and owner and job.status == "pending":
             job.status, job.expires = "rejected", now + HOUR
+        elif action == "download" and job.allow_edit and job.received and station_receives(job.counter) and (
+            (owner and station_online(job.counter)) or (station and job.download_requested)
+        ):
+            job.download_requested = owner
+        elif action in ("approve", "retry") and owner and station_receives(job.counter) and job.received and (
+            (action == "approve" and job.status == "pending") or (action == "retry" and job.status == "printing" and retryable(job, now))
+        ):
+            require_size(job.counter, job.paper)
+            job.operator_approved = True
+            if action == "retry":
+                job.status, job.dispatch_id, job.dispatch_state = "pending", "", ""
         elif (
             action == "approve" and job.received and job.status == "pending"
-            and (station or (owner and not automatic(job.counter)))
+            and (station or (owner and not station_receives(job.counter)))
         ) or (
-            action == "retry" and owner and not automatic(job.counter) and job.received
+            action == "retry" and owner and not station_receives(job.counter) and job.received
             and job.status == "printing" and retryable(job, now)
         ):
+            if station:
+                require_size(job.counter, job.paper)
+                if not job.operator_approved:
+                    pages = selected_pages(job.settings["range"], job.pages) * job.settings["copies"]
+                    used = Job.objects.filter(counter=job.counter, auto_claimed_at__gt=now - HOUR).aggregate(total=Sum("auto_pages"))["total"] or 0
+                    if not job.counter.auto_print or pages + used > job.counter.auto_page_limit:
+                        raise ApiError(409, "This request needs operator approval before printing.")
+                    job.auto_pages, job.auto_claimed_at = pages, now
             job.status, job.expires = "printing", now + HOUR
             job.dispatch_id, job.dispatch_state = secrets.token_hex(16), ""
             dispatch = {"id": job.dispatch_id, "token": dispatch_token(job)}

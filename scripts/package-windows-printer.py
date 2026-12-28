@@ -27,8 +27,12 @@ def main():
         package = Path(work) / "Scaprin Print"
         with ZipFile(args.runtime) as runtime:
             runtime.extractall(package)
+        for locale in (package / "locales").glob("*.pak"):
+            if locale.stem not in ("en-US", "bn"):
+                locale.unlink()
         (package / "electron.exe").rename(package / "Scaprin Print.exe")
         shutil.copytree(ROOT / "printer-companion", package / "resources" / "app")
+        shutil.copyfile(ROOT / "public" / "scaprin.png", package / "resources" / "app" / "scaprin.png")
         archive = args.output.with_suffix(".partial")
         try:
             with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=4) as output:

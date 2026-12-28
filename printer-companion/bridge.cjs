@@ -18,6 +18,7 @@ function validateJob(job) {
     paperSizes.includes(job.paper) && ['single', 'double'].includes(job.sides) &&
     ['bw', 'colour'].includes(job.colour) && typeof job.html === 'string' &&
     job.html.startsWith('<!doctype html>') && job.html.length > 15 &&
+    (job.sheetCount === undefined || (Number.isInteger(job.sheetCount) && job.sheetCount >= 1 && job.sheetCount <= 219)) &&
     Array.isArray(job.images) && job.images.length <= 100 &&
     job.images.every(image => image && ['image/png', 'image/jpeg', 'image/webp'].includes(image.mime) &&
       typeof image.data === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data));
@@ -42,7 +43,7 @@ async function readJob(request, limit) {
   }
 }
 
-function createBridge({ getKey, getPrinter, print, startStation }) {
+function createBridge({ getKey, getPrinter, print, startStation, pair }) {
   let processing = false;
   return createServer(async (request, response) => {
     const send = (status, data) => {
@@ -50,9 +51,34 @@ function createBridge({ getKey, getPrinter, print, startStation }) {
       response.end(JSON.stringify(data));
     };
     if (request.headers.host !== `127.0.0.1:${port}` || request.headers.origin !== origin ||
-      !['/status', '/print', '/station'].includes(request.url)) {
+      !['/status', '/print', '/station', '/pair'].includes(request.url)) {
       request.resume();
       return send(403, { error: 'This connection is only available to Scaprin.' });
+    }
+    if (request.url === '/pair') {
+      if (!pair || request.method !== 'POST' || request.headers['content-type'] !== 'application/json') {
+        request.resume();
+        return send(405, { error: 'This printer connection is unavailable.' });
+      }
+      if (processing) {
+        request.resume();
+        return send(409, { error: 'Another printer request is still running.' });
+      }
+      processing = true;
+      try {
+        const data = await readJob(request, 4096);
+        if (!data || !/^[a-f0-9]{64}$/.test(data.ticket) || typeof data.name !== 'string' || data.name.length > 60) {
+          return send(400, { error: 'Invalid printer connection.' });
+        }
+        await pair(data);
+        send(200, { connected: true });
+      } catch (error) {
+        if (!response.destroyed) send(error.status || 502, { error: error.message });
+      } finally {
+        processing = false;
+        request.resume();
+      }
+      return;
     }
     response.setHeader('Access-Control-Allow-Origin', origin);
     response.setHeader('Vary', 'Origin');

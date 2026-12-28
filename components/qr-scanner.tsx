@@ -4,12 +4,22 @@ import { useEffect, useRef, useState } from 'react';
 import { Camera, X } from 'lucide-react';
 import { useLanguage } from '../lib/language';
 
-export function QrScanner({ onScan, onClose }: { onScan: (value: string) => void; onClose: () => void }) {
+export function QrScanner({ onScan, onClose, onEnterCode }: {
+  onScan: (value: string) => void;
+  onClose: () => void;
+  onEnterCode: () => void;
+}) {
   const { t, errorText } = useLanguage();
+  const dialog = useRef<HTMLDialogElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const callback = useRef(onScan);
   callback.current = onScan;
   const [error, setError] = useState('');
+  useEffect(() => {
+    const modal = dialog.current;
+    modal?.showModal();
+    return () => modal?.close();
+  }, []);
   useEffect(() => {
     let stopped = false;
     let controls: { stop: () => void } | undefined;
@@ -27,15 +37,22 @@ export function QrScanner({ onScan, onClose }: { onScan: (value: string) => void
     void start();
     return () => { stopped = true; controls?.stop(); const stream = video.current?.srcObject as MediaStream | null; stream?.getTracks().forEach(track => track.stop()); };
   }, []);
-  return <div className="modal-backdrop" onClick={onClose}>
-    <section className="scanner-modal" role="dialog" aria-modal="true" aria-labelledby="scan-title" onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === 'Escape') onClose(); }}>
-      <button className="icon-button modal-close" onClick={onClose} aria-label={t("Close camera")} autoFocus><X size={20} /></button>
-      <div className="small-icon"><Camera size={22} /></div>
-      <h2 id="scan-title">{t("Scan. Send. Print.")}</h2>
+  function close(callback: () => void) {
+    dialog.current?.close();
+    callback();
+  }
+
+  return <dialog className="scanner-modal" ref={dialog} aria-labelledby="scan-title"
+    onCancel={event => { event.preventDefault(); close(onClose); }}
+    onClick={event => { if (event.target === event.currentTarget) close(onClose); }}>
+    <div className="scanner-content">
+      <div className="scanner-heading"><Camera size={22} /><h2 id="scan-title">{t("Scan shop QR")}</h2>
+        <button className="icon-button" type="button" onClick={() => close(onClose)} aria-label={t("Close camera")}><X size={20} /></button>
+      </div>
       <p>{t("Point your camera at the print shop’s QR code.")}</p>
-      <div className="camera-frame"><video ref={video} autoPlay muted playsInline /><div className="viewfinder" /></div>
+      <div className="camera-frame"><video ref={video} autoPlay muted playsInline /></div>
       {error && <div className="alert" role="alert">{errorText(error)}</div>}
-      <button className="secondary full" onClick={onClose}>{t("Enter a code instead")}</button>
-    </section>
-  </div>;
+      <button className="secondary full" type="button" onClick={() => close(onEnterCode)}>{t("Enter a code instead")}</button>
+    </div>
+  </dialog>;
 }

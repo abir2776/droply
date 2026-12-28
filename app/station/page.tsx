@@ -3,36 +3,38 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePrintTransfer } from '../../lib/use-print-transfer';
 import { localDocument } from '../../lib/local-document';
-import { api, type Job, type Shop } from '../../lib/print-client';
+import { api, pageNumbers, type Job, type Shop } from '../../lib/print-client';
 import { preparePrintOutput, type PrintOutput } from '../../lib/print-output';
 
 declare global {
   interface Window {
-    scaprinStation?: { key: () => Promise<string>; print: (output: PrintOutput) => Promise<string> };
+    scaprinStation?: { key: () => Promise<string>; papers: () => Promise<string[]>; print: (output: PrintOutput) => Promise<string>; save: (name: string, bytes: ArrayBuffer) => Promise<void> };
   }
 }
 
 export default function Station() {
   const [key, setKey] = useState('');
-  const [queue, setQueue] = useState<{ counter: Shop; jobs: Job[] } | null>(null);
+  const [queue, setQueue] = useState<{ counter: Shop; jobs: Job[]; autoPagesRemaining: number } | null>(null);
   const busy = useRef(false);
-  const attempted = useRef(new Set<string>());
-  const transfer = usePrintTransfer(queue?.counter ?? null, null, null, queue?.jobs ?? [], null, key || undefined);
+  const transfer = usePrintTransfer(queue?.counter ?? null, [], new Map(), queue?.jobs ?? [], null, key || undefined);
 
   useEffect(() => {
-    void window.scaprinStation?.key().then(setKey).catch(() => {});
+    if (window.scaprinStation?.papers) void window.scaprinStation.key().then(setKey).catch(() => {});
   }, []);
 
   useEffect(() => {
     if (!key) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
+    let paperSizes: string[] = [];
+    let lastCheck = 0;
     const poll = async () => {
       try {
-        const result = await api<{ counter: Shop; jobs: Job[] }>('station', key);
+        const heartbeat = Date.now() - lastCheck >= 4000;
+        if (heartbeat) paperSizes = await window.scaprinStation!.papers();
+        const result = await api<NonNullable<typeof queue>>('station', key, heartbeat ? { paperSizes } : undefined);
+        if (heartbeat) lastCheck = Date.now();
         if (!stopped) {
           setQueue(result);
-          const active = new Set(result.jobs.map(item => item.id));
-          for (const id of attempted.current) if (!active.has(id)) attempted.current.delete(id);
         }
       } catch (error) {
         if (!stopped && (error as { status?: number }).status === 403) {
@@ -49,25 +51,39 @@ export default function Station() {
   useEffect(() => {
     const bridge = window.scaprinStation;
     if (!queue || !bridge || busy.current) return;
-    const next = queue.jobs.find(job => job.status === 'pending' && job.received && localDocument(job.id) && !attempted.current.has(job.id));
+    const requested = queue.jobs.find(job => job.allowEdit && job.downloadRequested && localDocument(job.id));
+    if (requested) {
+      busy.current = true;
+      void (async () => {
+        const file = localDocument(requested.id)?.file;
+        if (!file) return;
+        const bytes = await file.arrayBuffer();
+        await api(`jobs/${requested.id}/action`, key, { action: 'download' });
+        await bridge.save(file.name, bytes);
+      })().catch(() => {}).finally(() => { busy.current = false; });
+      return;
+    }
+    const next = queue.jobs.find(job => job.status === 'pending' && job.received && localDocument(job.id) &&
+      queue.counter.paperSizes.includes(job.paper) &&
+      (job.operatorApproved || (job.pages && pageNumbers(job.settings.range, job.pages).length * job.settings.copies <= queue.autoPagesRemaining)));
     if (!next) return;
-    attempted.current.add(next.id);
     busy.current = true;
     void (async () => {
       let dispatch: Job['dispatch'];
       try {
         // Claim after rendering so a customer can still replace a pending file.
-        const pages = await preparePrintOutput(next, AbortSignal.timeout(60000));
+        const pages = await preparePrintOutput(next, AbortSignal.timeout(60000)).catch(async error => {
+          await api(`jobs/${next.id}/received`, key, {
+            received: false, error: 'Scaprin Print could not prepare the file. Ask the operator to check the request.',
+          }).catch(() => {});
+          throw error;
+        });
         dispatch = (await api<Job>(`jobs/${next.id}/action`, key, { action: 'approve' })).dispatch;
         if (!dispatch) throw new Error('Could not obtain the print dispatch.');
         await bridge.print({ ...pages, id: dispatch.id, requestId: next.id, ticket: dispatch.token });
       } catch {
         if (dispatch) {
           await api(`jobs/${next.id}/dispatch`, dispatch.token, { state: 'unconfirmed' }).catch(() => {});
-        } else {
-          await api(`jobs/${next.id}/received`, key, {
-            received: false, error: 'Automatic printing could not prepare the file. Ask the operator to check the request.',
-          }).catch(() => {});
         }
       } finally {
         busy.current = false;

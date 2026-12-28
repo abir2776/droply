@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, QrCode } from 'lucide-react';
 import { asciiDigits, useLanguage } from '../lib/language';
 import { api, money, type Account, type Profile } from '../lib/print-client';
+import { deviceLocation, type Coordinates } from '../lib/location';
 
 export function AccountForm({ account, mode, setMode, submit, busy }: {
   account: Account | null;
@@ -23,11 +24,11 @@ export function AccountForm({ account, mode, setMode, submit, busy }: {
       <label>{t("Password")}<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={mode === 'register' ? 10 : undefined} maxLength={128} value={password} onChange={event => setPassword(event.target.value)} required /></label>
       <button className="primary full" disabled={busy || !account}>{mode === 'register' ? t("Register") : t("Log in")} <ArrowRight size={16} /></button>
     </form>
-    <div className="or-divider">{t("or use your Google account")}</div>
-    {account?.google ? <GoogleLink>{t("Continue with Google")}</GoogleLink> :
-      <button className="secondary full" disabled>{t("Continue with Google")}</button>}
-    {account && !account.google && <p className="fine-print">{t("Google sign-in is currently unavailable.")}</p>}
-    <button className="text-button" onClick={() => { setPassword(''); setMode(mode === 'register' ? 'login' : 'register'); }}>
+    {account?.google && <>
+      <div className="or-divider">{t("or use your Google account")}</div>
+      <GoogleLink>{t("Continue with Google")}</GoogleLink>
+    </>}
+    <button className="text-button auth-switch" type="button" onClick={() => { setPassword(''); setMode(mode === 'register' ? 'login' : 'register'); }}>
       {mode === 'register' ? t("Already registered? Log in") : t("New to Scaprin? Register")}
     </button>
   </section>;
@@ -39,13 +40,15 @@ export function GoogleLink({ children }: { children: string }) {
   }}>{children}</a>;
 }
 
-export function ProfileForm({ profile, submit, busy, cancel }: {
+export function ProfileForm({ profile, submit, busy, cancel, initialLocation, locationAttempted }: {
   profile?: Profile;
   submit: (data: object) => void;
   busy: boolean;
   cancel?: () => void;
+  initialLocation?: Coordinates | null;
+  locationAttempted?: boolean;
 }) {
-  const { t } = useLanguage();
+  const { t, errorText } = useLanguage();
   const [name, setName] = useState(profile?.name || '');
   const [operator, setOperator] = useState(profile?.operator || '');
   const [phone, setPhone] = useState(profile?.phone || '');
@@ -55,9 +58,35 @@ export function ProfileForm({ profile, submit, busy, cancel }: {
   const [defaultColour, setDefaultColour] = useState(profile?.defaultColour || 'bw');
   const [bw, setBw] = useState(String(profile?.bw ?? 2));
   const [colour, setColour] = useState(String(profile?.colour ?? 10));
+  const [location, setLocation] = useState<Coordinates | null>(null);
+  const [locationError, setLocationError] = useState('');
+  const [locating, setLocating] = useState(false);
+  const [asked, setAsked] = useState(false);
+  const savedLocation = location || initialLocation;
+  async function locate() {
+    setAsked(true);
+    setLocating(true);
+    setLocationError('');
+    try {
+      const result = await deviceLocation();
+      setLocation(result);
+      return result;
+    } catch (error) {
+      setLocationError((error as Error).message);
+      return null;
+    } finally {
+      setLocating(false);
+    }
+  }
   return <section className="setup-card">
     <h2>{profile ? t("Counter profile") : t("Set up your print counter")}</h2>
-    <form onSubmit={event => { event.preventDefault(); submit({ name, operator, phone: asciiDigits(phone), kind, paper, sides, defaultColour, bw, colour }); }}>
+    <form onSubmit={async event => {
+      event.preventDefault();
+      const position = kind === 'shop' && !profile?.locationSaved
+        ? savedLocation || (!profile && !asked && !locationAttempted ? await locate() : null)
+        : null;
+      submit({ name, operator, phone: asciiDigits(phone), kind, paper, sides, defaultColour, bw, colour, location: position });
+    }}>
       <label>{t("Counter type")}<select value={kind} onChange={event => setKind(event.target.value as Profile['kind'])}><option value="shop">{t("Print shop")}</option><option value="office">{t("Private office")}</option></select></label>
       <label>{kind === 'shop' ? t("Shop name") : t("Office name")}<input value={name} onChange={event => setName(event.target.value)} maxLength={60} required /></label>
       <div className="settings-row">
@@ -74,8 +103,13 @@ export function ProfileForm({ profile, submit, busy, cancel }: {
         <label>{t("Colour / page (৳)")}<input type="number" min="0" max="1000" step="0.01" value={colour} onChange={event => setColour(event.target.value)} required /></label>
       </div>
       {kind === 'office' && <p className="fine-print">{t("Office members need an invitation. You control the queue and printing from this dashboard.")}</p>}
+      {kind === 'shop' && <div className="shop-location">
+        <p className="muted">{t(profile?.locationSaved || savedLocation ? 'Shop location captured.' : 'Share your shop location once so customers nearby can find your QR.')}</p>
+        {!profile?.locationSaved && !savedLocation && <button className="secondary" type="button" disabled={busy || locating} onClick={() => void locate()}>{t(locating ? 'Finding your location…' : 'Use current shop location')}</button>}
+        {locationError && <p className="field-error" role="status">{errorText(locationError)}</p>}
+      </div>}
       {profile && kind !== profile.kind && <p className="fine-print">{t("Changing the counter type closes active requests and turns off automatic printing.")}</p>}
-      <button className="primary full" disabled={busy}>{profile ? t("Save profile") : t("Register counter & create QR")} <QrCode size={17} /></button>
+      <button className="primary full" disabled={busy || locating}>{profile ? t("Save profile") : t("Register counter & create QR")} <QrCode size={17} /></button>
       {cancel && <button type="button" className="text-button" onClick={cancel}>{t("Close settings")}</button>}
     </form>
   </section>;
