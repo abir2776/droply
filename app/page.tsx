@@ -62,7 +62,8 @@ export default function Home() {
   const [googleLocation, setGoogleLocation] = useState<Coordinates | null>(null);
   const [locationAttempted, setLocationAttempted] = useState(false);
   const [googleLocating, setGoogleLocating] = useState(false);
-  const showPrinterSetup = role === 'shop' && !officeInvite && !returnShop;
+  const showAccount = role === 'shop' && (!identity?.email || !!authLink);
+  const showPrinterSetup = role === 'shop' && !showAccount && !officeInvite && !returnShop;
   const showGuide = showPrinterSetup && guideOpen;
   const [pairingCode, setPairingCode] = useState('');
   const automaticReady = !!(owned?.open && owned.stationOnline && owned.printerSizes.length);
@@ -681,6 +682,7 @@ export default function Home() {
   }
   const signOut = () => void perform(async () => {
     setIdentity(await account('logout'));
+    closeGuide();
     setOwned(null);
     setJobs([]);
     setOffices([]);
@@ -690,7 +692,6 @@ export default function Home() {
     setDashboardView('queue');
     seen.current.clear();
   });
-  const showAccount = role === 'shop' && (!identity?.email || !!authLink);
   function closeGuide() {
     setGuideOpen(false);
     setPairingCode('');
@@ -966,7 +967,7 @@ export default function Home() {
             {owned.stationOnline && !!owned.printerSizes.length && <p className="muted">{t('Available paper sizes')} · {owned.printerSizes.join(', ')}</p>}
             {printer && !owned.stationPaired && <p className="muted">{printer}</p>}
           </div>
-          <button className="secondary" type="button" onClick={openGuide}>{t('Printer setup')}</button>
+          {showPrinterSetup && <button className="secondary" type="button" onClick={openGuide}>{t('Printer setup')}</button>}
         </div>
         <form className="auto-print-settings" onSubmit={event => { event.preventDefault(); counterSettings({ autoPrint: true, autoPageLimit: pageLimit }); }}>
           <h3>{t('Automatic printing')}</h3>

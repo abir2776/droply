@@ -585,24 +585,32 @@ test('office invitation grants print access and the admin controls approval', as
 });
 
 
-test('printer setup opens as a modal from the operator view', async ({ page }) => {
+test('printer setup is only available to signed-in shop operators', async ({ page }) => {
   await page.goto('/');
   const guide = page.getByRole('dialog', { name: 'Printer setup' });
   const setup = page.getByRole('button', { name: 'Printer setup', exact: true });
   await expect(setup).toHaveCount(0);
   await page.getByRole('button', { name: 'For shop owners', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Log in to Scaprin' })).toBeVisible();
+  await expect(setup).toHaveCount(0);
+  await page.getByRole('button', { name: 'Register', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+  await expect(setup).toHaveCount(0);
+  await expect(guide).toHaveCount(0);
+  await register(page);
   await expect(guide).toHaveCount(0);
   await setup.click();
   await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' }))
     .toHaveAttribute('href', '/downloads/scaprin-print-setup-x64.exe');
   await page.keyboard.press('Escape');
   await expect(guide).toHaveCount(0);
-  await register(page);
-  await expect(guide).toHaveCount(0);
   await setup.click();
   await expect(guide).toBeVisible();
   await guide.getByRole('button', { name: 'Close printer setup' }).click();
   await expect(guide).toHaveCount(0);
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Log in to Scaprin' })).toBeVisible();
+  await expect(setup).toHaveCount(0);
 });
 
 
