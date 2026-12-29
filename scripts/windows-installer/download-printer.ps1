@@ -16,7 +16,8 @@ try {
     if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $ExpectedHash) {
         throw 'The download did not match this installer. Get a new copy from scaprin.com.'
     }
-    $result = Start-Process -FilePath $target -PassThru -Wait
+    $result = Start-Process -FilePath $target -PassThru
+    $result.WaitForExit()
     if ($result.ExitCode -ne 0) { throw 'Scaprin Print setup did not finish.' }
 } catch {
     Write-Output $_.Exception.Message
