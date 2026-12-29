@@ -21,6 +21,7 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
     const s = io({ transports: ['websocket'], addTrailingSlash: false, reconnection: true });
     const joined = new Map<string, symbol>();
     const receivedIds = new Set<string>();
+    const relayRetries = new Set<string>();
     const current = (id: string) => {
       const { owned, sending, jobs } = latest.current;
       const job = sending.find(item => item.id === id);
@@ -38,6 +39,7 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
       const ids = new Set(items.map(item => item.id));
       for (const id of joined.keys()) if (!ids.has(id)) { if (s.connected) s.emit('print:leave', { id }); joined.delete(id); clear(id); }
       for (const id of receivedIds) if (!ids.has(id)) { receivedIds.delete(id); forgetDocument(id); }
+      for (const id of relayRetries) if (!ids.has(id)) relayRetries.delete(id);
       if (!s.connected) return;
       for (const item of items) if (!joined.has(item.id)) {
         const join = Symbol();
@@ -75,13 +77,14 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
         if (!window.RTCPeerConnection || !crypto.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.');
         clear(id);
         setState(id, 'Connecting over the Internet…');
-        const pc = new RTCPeerConnection(config);
+        const useRelay = relayRetries.has(id);
+        const pc = new RTCPeerConnection(useRelay ? { ...config, iceTransportPolicy: 'relay' } : config);
         const connection: Peer = { attempt, pc, abort: new AbortController(), candidates: [], signaling: Promise.resolve() };
         peer = connection;
         peers.current.set(id, connection);
         const attach = (channel: RTCDataChannel) => {
-          channel.onopen = () => {
-            if (peers.current.get(id) !== connection) return;
+          const startTransfer = () => {
+            if (connection.transport || peers.current.get(id) !== connection) return;
             clearTimeout(connection.timer);
             let lastProgress = '';
             const expected = jobFiles(context.item);
@@ -153,11 +156,24 @@ export function usePrintTransfer(owned: Shop | null, sending: Job[], files: Read
           };
           channel.onclose = () => { if (peers.current.get(id) === peer) fail(id, localDocument(id) ? 'File received on this device.' : 'Transfer connection closed. Retry with both tabs open.'); };
           channel.onerror = () => { if (peers.current.get(id) === peer) fail(id, 'Transfer interrupted. Retry with both tabs open.'); };
+          channel.onopen = startTransfer;
+          if (channel.readyState === 'open') startTransfer();
         };
         pc.onicecandidate = event => { if (event.candidate && peers.current.get(id) === peer) s.emit('print:signal', { id, attempt, kind: 'candidate', value: event.candidate.toJSON() }); };
         pc.ondatachannel = event => attach(event.channel);
-        pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') fail(id, connectionError); };
-        connection.timer = setTimeout(() => fail(id, connectionError), 40_000);
+        const retryConnection = () => {
+          if (peers.current.get(id) !== connection) return;
+          const hasTurn = (config as RTCConfiguration).iceServers?.some(server =>
+            [server.urls].flat().some(url => /^turns?:/.test(url)));
+          if (initiator && !useRelay && config.iceTransportPolicy !== 'relay' && hasTurn) {
+            relayRetries.add(id);
+            retry.current(id);
+          } else {
+            fail(id, connectionError);
+          }
+        };
+        pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') retryConnection(); };
+        connection.timer = setTimeout(retryConnection, 40_000);
         if (initiator) {
           attach(pc.createDataChannel('droply-print', { ordered: true }));
           await pc.setLocalDescription(await pc.createOffer());

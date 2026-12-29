@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a self-contained Windows installer from the packaged Scaprin runtime."""
+"""Build online and self-contained Windows installers from the packaged Scaprin runtime."""
 
 import argparse
 import hashlib
@@ -27,6 +27,7 @@ def main():
     downloads.mkdir(parents=True, exist_ok=True)
     installer = downloads / "scaprin-print-setup-x64.exe"
     partial = installer.with_suffix(".partial")
+    offline_partial = downloads / "scaprin-print-offline.partial"
     try:
         with ZipFile(args.archive) as package, tempfile.TemporaryDirectory(prefix="scaprin-installer-") as work:
             manifest = json.loads(package.read("Scaprin Print/resources/app/package.json"))
@@ -36,13 +37,24 @@ def main():
                 raise SystemExit("Expected a versioned Scaprin Print package.")
             package.extractall(work)
             subprocess.run([
-                "makensis", f"-DOUTPUT={partial}", f"-DVERSION={version}",
+                "makensis", f"-DOUTPUT={offline_partial}", f"-DVERSION={version}",
                 f"-DPACKAGE_ID={version}-{digest[:16]}", f"-DSOURCE={Path(work) / 'Scaprin Print'}",
                 "scaprin-print.nsi",
             ], cwd=SETUP, check=True)
+        offline = downloads / f"scaprin-print-{version}-offline-x64.exe"
+        with offline_partial.open("rb") as binary:
+            installer_hash = hashlib.file_digest(binary, "sha256").hexdigest()
+        subprocess.run([
+            "makensis", f"-DOUTPUT={partial}", f"-DVERSION={version}",
+            f"-DINSTALLER_URL=https://scaprin.com/downloads/{offline.name}",
+            f"-DINSTALLER_SHA256={installer_hash}", "scaprin-bootstrap.nsi",
+        ], cwd=SETUP, check=True)
+        offline_partial.replace(offline)
         partial.replace(installer)
+        print(f"{offline} ({offline.stat().st_size:,} bytes)")
     finally:
         partial.unlink(missing_ok=True)
+        offline_partial.unlink(missing_ok=True)
     print(f"{installer} ({installer.stat().st_size:,} bytes)")
 
 

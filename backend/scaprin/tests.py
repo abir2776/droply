@@ -4,6 +4,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from django.core import mail
 from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
@@ -12,6 +13,7 @@ from .models import CompletedPrint, Counter, Job
 from .queue import purge_expired
 
 
+@override_settings(ACCOUNT_EMAIL_ENABLED=True)
 class PrintApiTests(TestCase):
     def setUp(self):
         cache.clear()
@@ -28,26 +30,56 @@ class PrintApiTests(TestCase):
         csrf = client.get("/api/account/session").json()["csrf"]
         return client.post(url, data, content_type="application/json", HTTP_X_CSRFTOKEN=csrf, **headers)
 
+    def mail_token(self, action):
+        url = mail.outbox[-1].body.splitlines()[2]
+        fragment = parse_qs(urlsplit(url).fragment)
+        self.assertEqual(fragment["action"], [action])
+        return fragment["token"][0]
+
     def register(self, client, email):
-        response = self.post(client, "/api/account/register", {"email": email, "password": "Print!Desk-534-pw"})
+        response = self.post(client, "/api/account/register", {"email": email, "firstName": "Print", "lastName": "Operator"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()["email"])
+        response = self.post(client, "/api/account/verify", {"token": self.mail_token("verify"), "password": "Print!Desk-534-pw"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["email"], email)
+
+    def test_email_verification_and_password_reset_links_are_single_use(self):
+        email = "owner@example.com"
+        verify = self.mail_token("verify")
+        self.assertEqual(self.post(self.customer, "/api/account/verify", {"token": verify, "password": "Another-print!534"}).status_code, 409)
+        self.assertEqual(self.post(self.customer, "/api/account/forgot", {"email": email}).status_code, 200)
+        token = self.mail_token("reset")
+        password = "Another-print!534"
+        self.assertEqual(self.post(self.customer, "/api/account/reset", {"token": token, "password": password}).status_code, 200)
+        self.assertEqual(self.post(self.customer, "/api/account/reset", {"token": token, "password": password}).status_code, 400)
+        self.assertEqual(self.owner.get("/api/print/profile").status_code, 401)
+        result = self.post(self.customer, "/api/account/login", {"email": email, "password": password})
+        self.assertEqual(result.status_code, 200)
 
     def create_profile(self, kind="shop"):
         response = self.post(self.owner, "/api/print/profile", {**self.profile, "kind": kind})
         self.assertEqual(response.status_code, 200)
         return response.json()["code"]
 
-    def pair_station(self, sizes=("A4",)):
-        issue = self.post(self.owner, "/api/print/profile/station", {}).json()
+    def pair_station(self, sizes=("A4",), manual=False):
+        issue = self.post(self.owner, "/api/print/profile/station", {"manual": manual}).json()
+        self.assertEqual(len(issue["ticket"]), 12 if manual else 64)
         station = Client(enforce_csrf_checks=True)
         ticket = {"HTTP_AUTHORIZATION": f"Bearer {issue['ticket']}"}
         redeemed = station.post("/api/print/station/pair", **ticket)
         self.assertEqual(redeemed.status_code, 200)
         self.assertEqual(station.post("/api/print/station/pair", **ticket).status_code, 403)
         key = {"HTTP_AUTHORIZATION": f"Bearer {redeemed.json()['key']}"}
-        self.assertEqual(self.post(station, "/api/print/station", {"paperSizes": list(sizes)}, **key).status_code, 200)
+        self.assertEqual(station.post("/api/print/station", {"paperSizes": list(sizes)}, content_type="application/json", **key).status_code, 200)
         return station, key
+
+    def test_manual_pairing_enables_automatic_printing_without_a_browser_session_at_station(self):
+        self.create_profile()
+        station, key = self.pair_station(manual=True)
+        profile = self.post(self.owner, "/api/print/profile/settings", {"autoPrint": True, "autoPageLimit": 5})
+        self.assertTrue(profile.json()["autoPrint"])
+        self.assertEqual(station.get("/api/print/station", **key).json()["autoPagesRemaining"], 5)
 
     def test_permanent_counter_requires_account_and_survives_login_and_reopening(self):
         self.assertEqual(self.post(self.customer, "/api/print/profile", self.profile).status_code, 401)

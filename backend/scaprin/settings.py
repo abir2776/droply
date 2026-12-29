@@ -52,3 +52,17 @@ AUTH_PASSWORD_VALIDATORS = [
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
 GOOGLE_REDIRECT_URI = PUBLIC_ORIGIN + "/api/account/google/callback"
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587"))
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "true") == "true"
+EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "false") == "true"
+EMAIL_TIMEOUT = 6
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL") or "Scaprin <accounts@scaprin.com>"
+ACCOUNT_EMAIL_ENABLED = bool(EMAIL_HOST or DEBUG)
+EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+if DEBUG and not EMAIL_HOST:
+    EMAIL_FILE_PATH = os.environ.get("SCAPRIN_DEV_EMAIL_DIR", "")
+    EMAIL_BACKEND = "django.core.mail.backends." + ("filebased.EmailBackend" if EMAIL_FILE_PATH else "console.EmailBackend")
+PASSWORD_RESET_TIMEOUT = 3600

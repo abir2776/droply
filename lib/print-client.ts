@@ -36,7 +36,8 @@ export async function account(action = 'session', data?: object) {
 
 async function request<T>(url: string, secret?: string, data?: object, method = data ? 'POST' : 'GET'): Promise<T> {
   const mutation = method !== 'GET';
-  if (mutation && !csrfToken) await account();
+  const stationHeartbeat = url === '/api/print/station' && !!secret;
+  if (mutation && !stationHeartbeat && !csrfToken) await account();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
@@ -46,7 +47,7 @@ async function request<T>(url: string, secret?: string, data?: object, method = 
       signal: controller.signal,
       headers: {
         ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
-        ...(mutation ? { 'X-CSRFToken': csrfToken } : {}),
+        ...(mutation && !stationHeartbeat ? { 'X-CSRFToken': csrfToken } : {}),
         ...(data ? { 'Content-Type': 'application/json' } : {}),
       },
       body: data ? JSON.stringify(data) : undefined,

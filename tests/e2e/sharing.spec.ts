@@ -1,21 +1,46 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import sharp from 'sharp';
 import JSZip from 'jszip';
 import type { PrintOutput } from '../../lib/print-output';
 import { BarcodeFormat, BinaryBitmap, DecodeHintType, HybridBinarizer, MultiFormatReader, RGBLuminanceSource } from '@zxing/library';
 
 async function register(page: Page, email = `operator-${randomBytes(7).toString('hex')}@example.com`) {
+  const inbox = process.env.SCAPRIN_DEV_EMAIL_DIR;
+  if (!inbox) throw new Error('Set SCAPRIN_DEV_EMAIL_DIR for the local Django test inbox.');
   const owners = page.getByRole('button', { name: 'For shop owners', exact: true });
   const register = page.getByRole('button', { name: 'Register', exact: true }).first();
   await expect(owners.or(register).first()).toBeVisible();
   if (await owners.isVisible()) await owners.click();
   await register.click();
+  await page.getByLabel('First name').fill('Test');
+  await page.getByLabel('Last name').fill('Operator');
   await page.getByLabel('Email', { exact: true }).fill(email);
-  await page.getByLabel('Password', { exact: true }).fill('Scaprin-test-4x9&password');
-  await page.locator('form').getByRole('button', { name: 'Register', exact: true }).click();
+  await page.getByRole('button', { name: 'Send verification email', exact: true }).click();
+  await expect(page.getByText('Check your email for the verification link.')).toBeVisible();
+  let fragment: string | undefined;
+  for (const file of await readdir(inbox)) {
+    const message = await readFile(`${inbox}/${file}`, 'utf8');
+    if (!message.includes(`To: ${email}\n`)) continue;
+    fragment = message.match(/#action=verify&token=[^\s]+/)?.[0];
+    if (fragment) break;
+  }
+  if (!fragment) throw new Error('The verification message was missing from the test inbox.');
+  const original = new URL(page.url());
+  await page.goto(`/?dashboard=1&verify=1${fragment}`);
+  await page.getByLabel('New password', { exact: true }).fill('Scaprin-test-4x9&password');
+  await page.getByRole('button', { name: 'Verify email and create account' }).click();
   await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible();
+  if (original.hash) await page.evaluate(hash => { location.hash = hash; }, original.hash);
+}
+
+async function connectWindows(operator: Page) {
+  await operator.getByRole('button', { name: 'Printer setup', exact: true }).click();
+  const modal = operator.getByRole('dialog', { name: 'Printer setup' });
+  await modal.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect(modal.getByText('Connected', { exact: true })).toBeVisible();
+  await modal.getByRole('button', { name: 'Close printer setup' }).click();
 }
 
 const bridgeKey = 'ab'.repeat(32);
@@ -292,7 +317,6 @@ test('mobile screens fit, scanning has code fallback and the shop QR points to i
     await expect(peers.customer.getByRole('heading', { name: 'Upload your file' })).toBeVisible();
     await expect(peers.customer.getByText('Transfer method', { exact: true })).toHaveCount(0);
     await peers.operator.setViewportSize({ width: 390, height: 844 });
-    await peers.operator.getByRole('button', { name: 'Continue to Scaprin' }).click();
     expect(await peers.operator.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await peers.operator.screenshot({ path: 'test-results/droply-print-shop-mobile.png', fullPage: true });
   } finally { await peers.close(); }
@@ -512,7 +536,7 @@ test('two customers transfer separate documents to the same shop', async ({ brow
 test('background printing works with a frozen shop tab and a closed counter keeps its QR', async ({ browser }) => {
   const peers = await openCounter(browser, false, false);
   try {
-    await peers.operator.getByRole('button', { name: 'Connect', exact: true }).click();
+    await connectWindows(peers.operator);
     await peers.operator.getByRole('button', { name: 'Enable automatic printing' }).click();
     await expect(peers.operator.getByRole('button', { name: 'Turn off automatic printing' })).toBeVisible();
     const devTools = await peers.operatorContext.newCDPSession(peers.operator);
@@ -561,46 +585,26 @@ test('office invitation grants print access and the admin controls approval', as
 });
 
 
-test('printer setup is exclusive to shop operators and opens on the first visit after sign-in', async ({ page }) => {
+test('printer setup opens as a modal from the operator view', async ({ page }) => {
   await page.goto('/');
-  const guide = page.getByRole('region', { name: 'Set up direct printing' });
+  const guide = page.getByRole('dialog', { name: 'Printer setup' });
   const setup = page.getByRole('button', { name: 'Printer setup', exact: true });
-  await expect(guide).toHaveCount(0);
   await expect(setup).toHaveCount(0);
   await page.getByRole('button', { name: 'For shop owners', exact: true }).click();
+  await expect(guide).toHaveCount(0);
   await setup.click();
   await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' }))
     .toHaveAttribute('href', '/downloads/scaprin-print-setup-x64.exe');
-  await guide.getByRole('button', { name: 'Close printer setup', exact: true }).first().click();
-  const email = `guide-${randomBytes(7).toString('hex')}@example.com`;
-  await register(page, email);
-  await expect(guide).toBeVisible();
-  await page.getByRole('tab', { name: 'Customer', exact: true }).click();
+  await page.keyboard.press('Escape');
   await expect(guide).toHaveCount(0);
-  await expect(setup).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Download Scaprin Print for Windows' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'For shop owners', exact: true }).click();
-  await expect(guide).toBeVisible();
-  await page.getByRole('combobox', { name: 'Language', exact: true }).selectOption('bn');
-  await expect(page.locator('html')).toHaveAttribute('lang', 'bn');
-  await expect(page.getByRole('heading', { name: 'সরাসরি প্রিন্টিং সেট আপ করুন' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'উইন্ডোজের জন্য Scaprin Print ডাউনলোড করুন' })).toBeVisible();
-  await page.getByRole('button', { name: 'Scaprin-এ এগিয়ে যান' }).click();
-  await expect(page.locator('#printer-setup')).toHaveCount(0);
-  await page.reload();
-  await expect(page.getByRole('heading', { name: 'আপনার প্রিন্ট কাউন্টার সেট আপ করুন' })).toBeVisible();
-  await expect(page.locator('#printer-setup')).toHaveCount(0);
-  await page.getByRole('combobox', { name: 'ভাষা', exact: true }).selectOption('en');
-  await page.getByRole('button', { name: 'Log out', exact: true }).click();
-  await page.getByRole('button', { name: 'Log in', exact: true }).first().click();
-  await page.getByLabel('Email', { exact: true }).fill(email);
-  await page.getByLabel('Password', { exact: true }).fill('Scaprin-test-4x9&password');
-  await page.locator('form').getByRole('button', { name: 'Log in', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Set up your print counter' })).toBeVisible();
+  await register(page);
   await expect(guide).toHaveCount(0);
   await setup.click();
-  await expect(guide.getByRole('link', { name: 'Download Scaprin Print for Windows' })).toBeVisible();
+  await expect(guide).toBeVisible();
+  await guide.getByRole('button', { name: 'Close printer setup' }).click();
+  await expect(guide).toHaveCount(0);
 });
+
 
 test('Bangla customers can use Bengali page numbers and operators see localized print requests', async ({ browser }) => {
   const peers = await openCounter(browser);
@@ -693,7 +697,7 @@ test('shop owners can review and update their profile and filter completed print
 test('nearby shops expose their QR and the customer can submit multiple A3 files without signing in', async ({ browser }) => {
   const peers = await openCounter(browser, false, false);
   try {
-    await peers.operator.getByRole('button', { name: 'Connect', exact: true }).click();
+    await connectWindows(peers.operator);
     await expect(peers.operator.getByText('Available paper sizes · A4, A3')).toBeVisible();
     const download = peers.operator.waitForEvent('download');
     await peers.operator.getByRole('button', { name: 'Download shop QR' }).click();
@@ -728,7 +732,7 @@ test('nearby shops expose their QR and the customer can submit multiple A3 files
 test('customer fits every page of multiple files on one physical sheet per copy', async ({ browser }) => {
   const peers = await openCounter(browser, false, false);
   try {
-    await peers.operator.getByRole('button', { name: 'Connect', exact: true }).click();
+    await connectWindows(peers.operator);
     await expect(peers.operator.getByText('Available paper sizes · A4, A3')).toBeVisible();
     await peers.customer.setViewportSize({ width: 390, height: 844 });
     await peers.customer.getByLabel('Paper size').selectOption('A3');
@@ -763,5 +767,55 @@ test('customer fits every page of multiple files on one physical sheet per copy'
     expect(pixel(.25, .75)).toEqual([0, 0, 255]);
     await peers.finishPrint();
     await expect(peers.customer.getByRole('heading', { name: 'Ready to collect' })).toBeVisible();
+  } finally { await peers.close(); }
+});
+
+test('mobile ID card crops both sides and auto-prints one colour A4 sheet', async ({ browser }) => {
+  const peers = await openCounter(browser, false, false);
+  try {
+    await connectWindows(peers.operator);
+    await peers.operator.getByRole('button', { name: 'Enable automatic printing' }).click();
+    await expect(peers.operator.getByRole('button', { name: 'Turn off automatic printing' })).toBeVisible();
+    await peers.customer.setViewportSize({ width: 390, height: 844 });
+    await peers.customer.getByRole('button', { name: 'ID card', exact: true }).click();
+    for (const [label, colour] of [['Front', '#ef2935'], ['Back', '#2659dc']] as const) {
+      const buffer = await sharp({ create: { width: 860, height: 540, channels: 3, background: colour } }).png().toBuffer();
+      await peers.customer.getByLabel(`${label} side`).setInputFiles({ name: label, mimeType: 'image/png', buffer });
+      await peers.customer.getByRole('button', { name: `Crop ${label.toLowerCase()}` }).click();
+      const editor = peers.customer.getByRole('dialog', { name: 'Crop ID card' });
+      await editor.getByRole('checkbox', { name: 'Crop image' }).check();
+      await editor.getByRole('slider', { name: 'Left' }).fill('10');
+      await editor.getByRole('button', { name: 'Use image' }).click();
+      await expect(editor).toHaveCount(0);
+    }
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await peers.customer.getByRole('button', { name: 'Colour', exact: true }).click();
+    await peers.customer.getByRole('button', { name: 'Send to shop', exact: true }).click();
+    await expect.poll(() => peers.prints.length).toBe(1);
+    const [print] = peers.prints;
+    expect(print).toMatchObject({ paper: 'A4', sides: 'single', colour: 'colour', sheetCount: 1 });
+    const raster = sharp(Buffer.from(print.images[0].data, 'base64'));
+    expect(await raster.metadata()).toMatchObject({ width: 1895, height: 2765 });
+    const front = await raster.clone().extract({ left: 945, top: 480, width: 1, height: 1 }).raw().toBuffer();
+    const back = await raster.clone().extract({ left: 945, top: 1220, width: 1, height: 1 }).raw().toBuffer();
+    expect(front[0]).toBeGreaterThan(200);
+    expect(back[2]).toBeGreaterThan(180);
+  } finally { await peers.close(); }
+});
+
+test('mobile scan adds a filtered document to the print request', async ({ browser }) => {
+  const peers = await openCounter(browser);
+  try {
+    await peers.customer.setViewportSize({ width: 390, height: 844 });
+    const chooser = peers.customer.waitForEvent('filechooser');
+    await peers.customer.getByRole('button', { name: 'Scan document' }).click();
+    await (await chooser).setFiles({ name: 'Camera.png', mimeType: 'image/png', buffer: peers.png });
+    const editor = peers.customer.getByRole('dialog', { name: 'Edit document scan' });
+    await editor.getByLabel('Scan filter').selectOption('grayscale');
+    await editor.getByRole('button', { name: 'Use image' }).click();
+    await expect(peers.customer.getByText('Camera.jpg', { exact: true })).toBeVisible();
+    await peers.customer.getByRole('button', { name: 'Continue', exact: true }).click();
+    await peers.customer.getByRole('button', { name: 'Send to shop', exact: true }).click();
+    await expect(peers.customer.getByRole('heading', { name: 'Waiting for approval' })).toBeVisible();
   } finally { await peers.close(); }
 });

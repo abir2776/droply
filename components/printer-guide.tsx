@@ -1,48 +1,45 @@
 'use client';
 
 import { Download, Printer, X } from 'lucide-react';
-import type { Ref } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useLanguage } from '../lib/language';
 
 export const printerDownload = '/downloads/scaprin-print-setup-x64.exe';
+const offlineInstaller = '/downloads/scaprin-print-3.1.0-offline-x64.exe';
 
-const steps = [
-  ['Install Scaprin Print', 'Install your printer in Windows, then download and run Scaprin Print Setup.'],
-  ['Assign paper sizes', 'In the Windows app, select the printer for each paper size you offer and save.'],
-  ['Connect your shop', 'Under Shop printer, select Connect and confirm in the Windows app. Check for Connected on the dashboard.'],
-] as const;
-
-export function PrinterGuide({ first, onClose, busy, sectionRef }: {
-  first: boolean;
+export function PrinterGuide({ onClose, busy, children }: {
   onClose: () => void;
   busy: boolean;
-  sectionRef: Ref<HTMLElement>;
+  children?: ReactNode;
 }) {
   const { t } = useLanguage();
-
-  return <section id="printer-setup" className="printer-guide" aria-labelledby="printer-guide-title" ref={sectionRef} tabIndex={-1}>
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  return <dialog id="printer-setup" className="printer-guide setup-dialog" aria-labelledby="printer-guide-title" ref={dialog}
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
     <div className="printer-guide-heading">
       <span className="small-icon"><Printer size={22} /></span>
       <div>
-        <h2 id="printer-guide-title">{t('Set up direct printing')}</h2>
-        <p>{t('Connect the printer once on your Windows shop computer. You can reopen this guide any time from the top of Scaprin.')}</p>
+        <h2 id="printer-guide-title">{t('Printer setup')}</h2>
+        <p>{t('Install Scaprin Print on the Windows computer connected to your printer.')}</p>
       </div>
       <button className="icon-button" type="button" disabled={busy} onClick={onClose} aria-label={t('Close printer setup')}><X size={20} /></button>
     </div>
-    <ol className="printer-guide-steps">
-      {steps.map(([title, description]) => <li key={title}><strong>{t(title)}</strong><p>{t(description)}</p></li>)}
-    </ol>
+    <div className="printer-guide-actions">
+      <a className="secondary" href={printerDownload} download><Download size={16} />{t('Download Scaprin Print for Windows')}</a>
+      <a className="secondary" href={offlineInstaller} download>{t('Download offline installer')}</a>
+    </div>
+    <p className="muted">{t('To update, quit Scaprin Print from the Windows system tray before running setup.')}</p>
+    <p className="muted">{t('Open the Windows app, assign an installed printer to the paper sizes you offer, and save your settings.')}</p>
+    {children}
     <details><summary>{t('Watch the setup video in Bangla')}</summary>
       <video controls preload="none" playsInline width={640} height={360} aria-label={t('Watch the setup video in Bangla')}>
         <source src="/guides/printer-setup-bn.mp4" type="video/mp4" />
       </video>
     </details>
-    <div className="printer-guide-actions">
-      <a className="primary" href={printerDownload} download><Download size={16} />{t('Download Scaprin Print for Windows')}</a>
-      <span className="fine-print">{t('Windows x64')}</span>
-      <button className="text-button" type="button" disabled={busy} onClick={onClose}>
-        {first ? t('Continue to Scaprin') : t('Close printer setup')}
-      </button>
-    </div>
-  </section>;
+  </dialog>;
 }

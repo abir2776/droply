@@ -6,30 +6,58 @@ import { asciiDigits, useLanguage } from '../lib/language';
 import { api, money, type Account, type Profile } from '../lib/print-client';
 import { deviceLocation, type Coordinates } from '../lib/location';
 
-export function AccountForm({ account, mode, setMode, submit, busy }: {
+export type AuthMode = 'login' | 'register' | 'forgot' | 'verify' | 'reset';
+
+export function AccountForm({ account, mode, setMode, submit, busy, message }: {
   account: Account | null;
-  mode: 'login' | 'register';
-  setMode: (mode: 'login' | 'register') => void;
-  submit: (mode: 'login' | 'register', data: { email: string; password: string }) => void;
+  mode: AuthMode;
+  setMode: (mode: AuthMode) => void;
+  submit: (mode: AuthMode, data: object) => void;
   busy: boolean;
+  message: string;
 }) {
   const { t } = useLanguage();
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const titles: Record<AuthMode, string> = {
+    login: 'Log in to Scaprin',
+    register: 'Create your account',
+    forgot: 'Forgot your password?',
+    verify: 'Verify your email',
+    reset: 'Reset your password',
+  };
+  const actions: Record<AuthMode, string> = {
+    login: 'Log in',
+    register: 'Send verification email',
+    forgot: 'Send reset link',
+    verify: 'Verify email and create account',
+    reset: 'Save new password',
+  };
+  const newPassword = mode === 'verify' || mode === 'reset';
+  const canUseGoogle = mode === 'login' || mode === 'register';
   return <section className="setup-card">
-    <h1>{mode === 'register' ? t("Create your account") : t("Log in to Scaprin")}</h1>
-    <p className="muted">{t("Manage a permanent shop QR or access your office print queue.")}</p>
-    <form onSubmit={event => { event.preventDefault(); submit(mode, { email, password }); }}>
-      <label>{t("Email")}<input type="email" autoComplete="username" maxLength={150} value={email} onChange={event => setEmail(event.target.value)} required /></label>
-      <label>{t("Password")}<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={mode === 'register' ? 10 : undefined} maxLength={128} value={password} onChange={event => setPassword(event.target.value)} required /></label>
-      <button className="primary full" disabled={busy || !account}>{mode === 'register' ? t("Register") : t("Log in")} <ArrowRight size={16} /></button>
+    <h1>{t(titles[mode])}</h1>
+    {mode === 'register' && <p className="muted">{t('Verify your email first, then create your password.')}</p>}
+    {mode === 'verify' && <p className="muted">{t('Create a password to finish registering.')}</p>}
+    {message && <p className="soft-note" role="status">{t(message)}</p>}
+    <form key={mode} onSubmit={event => {
+      event.preventDefault();
+      submit(mode, Object.fromEntries(new FormData(event.currentTarget)));
+    }}>
+      {mode === 'register' && <div className="settings-row">
+        <label>{t('First name')}<input name="firstName" autoComplete="given-name" maxLength={150} required /></label>
+        <label>{t('Last name')}<input name="lastName" autoComplete="family-name" maxLength={150} required /></label>
+      </div>}
+      {!newPassword && <label>{t('Email')}<input name="email" type="email" autoComplete="username" maxLength={150} value={email} onChange={event => setEmail(event.target.value)} required /></label>}
+      {(mode === 'login' || newPassword) && <label>{t(newPassword ? 'New password' : 'Password')}<input name="password" type="password" autoComplete={newPassword ? 'new-password' : 'current-password'} minLength={newPassword ? 10 : undefined} maxLength={128} required /></label>}
+      <button className="primary full" disabled={busy || !account}>{t(actions[mode])} <ArrowRight size={16} /></button>
     </form>
-    {account?.google && <>
-      <div className="or-divider">{t("or use your Google account")}</div>
-      <GoogleLink>{t("Continue with Google")}</GoogleLink>
+    {mode === 'login' && <button className="text-button auth-switch" type="button" disabled={busy} onClick={() => setMode('forgot')}>{t('Forgot your password?')}</button>}
+    {canUseGoogle && account?.google && <>
+      <div className="or-divider">{t('or use your Google account')}</div>
+      <GoogleLink>{t('Continue with Google')}</GoogleLink>
     </>}
-    <button className="text-button auth-switch" type="button" onClick={() => { setPassword(''); setMode(mode === 'register' ? 'login' : 'register'); }}>
-      {mode === 'register' ? t("Already registered? Log in") : t("New to Scaprin? Register")}
+    <button className="text-button auth-switch" type="button" disabled={busy} onClick={() => setMode(mode === 'login' ? 'register' : 'login')}>
+      {t(mode === 'login' ? 'New to Scaprin? Register' : 'Back to log in')}
     </button>
   </section>;
 }

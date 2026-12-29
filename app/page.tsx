@@ -1,21 +1,23 @@
 'use client';
 
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowRight, Bell, Check, ChevronLeft, ChevronRight, Download, FileText, LockKeyhole, Printer, QrCode, Settings, ShieldCheck, Upload, X } from 'lucide-react';
+import { ArrowRight, Bell, Camera, Check, ChevronLeft, ChevronRight, Download, FileText, LockKeyhole, Printer, QrCode, Settings, ShieldCheck, Upload, X } from 'lucide-react';
 import { LocalPageView } from '../components/local-page';
 import { localDocument, prepareDocument, type LocalPage } from '../lib/local-document';
-import { isPdfName, isPresentationName, printFileError, printFileTypes } from '../lib/print-limits.mjs';
+import { isPdfName, isPresentationName, normalizePrintFile, printFileError, printFileTypes } from '../lib/print-limits.mjs';
 import { usePrintTransfer } from '../lib/use-print-transfer';
 import { QrScanner } from '../components/qr-scanner';
-import { AccountForm, GoogleLink, OfficeMembers, ProfileForm, ProfileSummary } from '../components/shop-account';
+import { AccountForm, type AuthMode, GoogleLink, OfficeMembers, ProfileForm, ProfileSummary } from '../components/shop-account';
 import { PrintReports } from '../components/print-reports';
 import { preparePrintOutput } from '../lib/print-output';
 import { pairStation, sendToPrinter, usePrinterConnection } from '../lib/printer-connection';
-import { PrinterGuide, printerDownload } from '../components/printer-guide';
+import { PrinterGuide } from '../components/printer-guide';
 import { asciiDigits, LanguageSelect, useLanguage } from '../lib/language';
 import { brandIcon, brandName } from '../lib/brand.mjs';
 import { account, api, type Account, type Job, type Profile, type ProfileState, type Shop, jobFiles, labels, money, pageNumbers, paperSizes, samePrintFile, shopLink } from '../lib/print-client';
 import { NearbyShops } from '../components/nearby-shops';
+import { ImageEditor } from '../components/image-editor';
+import { createIdSheet } from '../lib/scan-image';
 import { ShopQR } from '../components/shop-qr';
 import { deviceLocation, type Coordinates } from '../lib/location';
 
@@ -47,13 +49,13 @@ function Preview({ job }: { job: Job }) {
 export default function Home() {
   const { t, language, digits, errorText } = useLanguage();
   const [guideOpen, setGuideOpen] = useState(false);
-  const guide = useRef<HTMLElement>(null);
-  const guideButton = useRef<HTMLButtonElement>(null);
   const [role, setRole] = useState<Role>('customer');
   const roleTabs = useRef<HTMLDivElement>(null);
   const [owned, setOwned] = useState<Profile | null>(null), [shop, setShop] = useState<Shop | null>(null);
   const [code, setCode] = useState('');
-  const [identity, setIdentity] = useState<Account | null>(null), [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [identity, setIdentity] = useState<Account | null>(null), [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authMessage, setAuthMessage] = useState('');
+  const [authLink, setAuthLink] = useState<{ mode: 'verify' | 'reset'; token: string } | null>(null);
   const [dashboardView, setDashboardView] = useState<DashboardView>('queue');
   const [offices, setOffices] = useState<Shop[]>([]), [officeInvite, setOfficeInvite] = useState(''), [editingProfile, setEditingProfile] = useState(false);
   const [returnShop, setReturnShop] = useState('');
@@ -61,8 +63,9 @@ export default function Home() {
   const [locationAttempted, setLocationAttempted] = useState(false);
   const [googleLocating, setGoogleLocating] = useState(false);
   const showPrinterSetup = role === 'shop' && !officeInvite && !returnShop;
-  const firstGuide = showPrinterSetup && !!identity?.email && !identity.printerGuideSeen;
-  const showGuide = showPrinterSetup && (firstGuide || guideOpen);
+  const showGuide = showPrinterSetup && guideOpen;
+  const [pairingCode, setPairingCode] = useState('');
+  const automaticReady = !!(owned?.open && owned.stationOnline && owned.printerSizes.length);
   const [printStatus, setPrintStatus] = useState('');
   const printing = useRef<AbortController | null>(null);
   const [pageLimit, setPageLimit] = useState(5);
@@ -70,6 +73,11 @@ export default function Home() {
   const [job, setJob] = useState<Job | null>(null), [jobs, setJobs] = useState<Job[]>([]), [selected, setSelected] = useState('');
   const previousQueueSelection = useRef<Job | undefined>(undefined);
   const [files, setFiles] = useState<File[]>([]), [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [uploadKind, setUploadKind] = useState<'documents' | 'id'>('documents');
+  const [idSides, setIdSides] = useState<{ front?: File; back?: File }>({});
+  const [idSheet, setIdSheet] = useState<{ front: File; back: File; sheet: File } | null>(null);
+  const [imageEdit, setImageEdit] = useState<{ file: File; target: 'scan' | 'front' | 'back' } | null>(null);
+  const scanInput = useRef<HTMLInputElement>(null);
   const [layout, setLayout] = useState<UploadLayout>('separate');
   const [batch, setBatch] = useState<Job[]>([]);
   const [batchFiles, setBatchFiles] = useState(new Map<string, File[]>());
@@ -115,6 +123,16 @@ export default function Home() {
     const route = new URLSearchParams(hash.slice(1));
     const scanned = route.get('shop');
     const invitation = route.get('invite');
+    function followAccountLink(route: URLSearchParams) {
+      const action = route.get('action'), token = route.get('token');
+      if ((action !== 'verify' && action !== 'reset') || !token) return false;
+      setAuthLink({ mode: action, token });
+      setAuthMode(action);
+      setAuthMessage('');
+      setRole('shop');
+      return true;
+    }
+    followAccountLink(route);
     const dashboard = accountResult.has('dashboard') || (!!googleResult && !hash) || sessionStorage.getItem('scaprin-dashboard') === 'true';
     let savedJob: Job | null = null;
     let savedBatch: { jobs: Job[]; sent: boolean } | null = null;
@@ -153,6 +171,7 @@ export default function Home() {
       const invitation = route.get('invite');
       const scanned = route.get('shop');
       setError('');
+      if (followAccountLink(route)) return;
       setOfficeInvite(invitation || '');
       if (invitation) {
         setRole('shop');
@@ -261,12 +280,6 @@ export default function Home() {
       ? t('({count}) Print requests · {brand}', { count: pending, brand: brandName })
       : t('{brand} · Scan to Print', { brand: brandName });
   }, [role, pending, t]);
-  useEffect(() => {
-    if (guideOpen && guide.current) {
-      guide.current.focus({ preventScroll: true });
-      guide.current.scrollIntoView({ block: 'start' });
-    }
-  }, [guideOpen]);
   async function perform(work: () => Promise<void>) { setBusy(true); setError(''); try { await work(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
   function updateJob(value: Job) { jobRevision.current++; setJob(old => ({ ...value, token: old?.token })); }
   async function changePermission(value: boolean) {
@@ -299,9 +312,29 @@ export default function Home() {
     }
   }
 
-  async function authenticate(mode: 'login' | 'register', details: { email: string; password: string }) {
-    const state = await account(mode, details);
+  function changeAuthMode(mode: AuthMode) {
+    if (authLink) history.replaceState(null, '', location.pathname + location.search);
+    setAuthLink(null);
+    setAuthMode(mode);
+    setAuthMessage('');
+    setError('');
+  }
+
+  async function authenticate(mode: AuthMode, details: object) {
+    setAuthMessage('');
+    const state = await account(mode, { ...details, ...(authLink?.mode === mode ? { token: authLink.token } : {}) });
     setIdentity(state);
+    if (mode === 'register' || mode === 'forgot') {
+      setAuthMessage(mode === 'register' ? 'Check your email for the verification link.'
+        : 'If the address has a password account, check your email for a reset link.');
+      return;
+    }
+    if (mode === 'verify' || mode === 'reset') changeAuthMode('login');
+    if (mode === 'reset') {
+      if (state.email) setIdentity(await account('logout'));
+      setAuthMessage('Password updated. Log in with your new password.');
+      return;
+    }
     applyProfile(await api<ProfileState>('profile'));
     if (returnShop && !officeInvite) {
       const where = returnShop;
@@ -315,6 +348,10 @@ export default function Home() {
     setJob(null);
     setFiles([]);
     setLayout('separate');
+    setUploadKind('documents');
+    setIdSides({});
+    setIdSheet(null);
+    setImageEdit(null);
     setBatch([]);
     setBatchFiles(new Map());
     setBatchSent(false);
@@ -350,6 +387,9 @@ export default function Home() {
       }
       resetCustomer(false);
       if (keepSelection) {
+        setUploadKind(uploadKind);
+        setIdSides(idSides);
+        setIdSheet(idSheet);
         setFiles(files);
         setPaper(item.paper);
         setLayout(item.sheetFiles?.length ? 'sheet' : 'separate');
@@ -436,7 +476,8 @@ export default function Home() {
       setNotice('Original downloaded. Open it in your preferred app. Delete your local copy when finished.');
     });
   }
-  function chooseFiles(values: File[]) {
+  function chooseFiles(selection: File[]) {
+    const values: File[] = selection.map(normalizePrintFile);
     if (busy) return;
     if (!values.length) return;
     const invalid = values.map(printFileError).find(Boolean);
@@ -455,24 +496,41 @@ export default function Home() {
       }
       setFiles(ordered);
     } else {
-      const selected = [...files, ...values.filter(value => !files.some(file => samePrintFile(file, value) && file.lastModified === value.lastModified))];
+      const selected = [...files];
+      for (const value of values) {
+        if (!selected.some(file => samePrintFile(file, value) && file.lastModified === value.lastModified)) selected.push(value);
+      }
       if (selected.length > 8) { setError('Choose up to 8 files at a time.'); return; }
       setFiles(selected);
     }
     setError('');
   }
   async function openPrintSettings() {
-    if (!files.length || !shop || busy) return;
+    if (!shop || busy) return;
     const shopCode = shop.code;
-    const together = files.length > 1 && layout === 'sheet';
+    const idCard = uploadKind === 'id';
+    const jobPaper = idCard ? 'A4' : paper;
+    if (!shop.open || !shop.paperSizes.includes(jobPaper)) return;
     await perform(async () => {
-      if (!window.isSecureContext || !window.crypto?.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.');
-      const previous = draftAttempt.current;
-      const attempt = previous?.shopCode === shopCode && previous.paper === paper && previous.layout === layout && previous.entries.length === files.length && previous.entries.every((entry, index) => entry.file === files[index])
-        ? previous
-        : { shopCode, paper, layout, entries: files.map(file => ({ file, requestKey: crypto.randomUUID() } as DraftAttempt)) };
-      draftAttempt.current = attempt;
+      let uploadFiles = files;
+      setUploadPhase('checking');
       try {
+        if (idCard) {
+          const { front, back } = idSides;
+          if (!front || !back) throw new Error('Choose both sides of the ID card.');
+          const sheet = idSheet?.front === front && idSheet.back === back ? idSheet.sheet : await createIdSheet(front, back);
+          setIdSheet({ front, back, sheet });
+          uploadFiles = [sheet];
+        }
+        if (!uploadFiles.length) return;
+        const jobLayout = idCard ? 'separate' : layout;
+        const together = uploadFiles.length > 1 && jobLayout === 'sheet';
+        if (!window.isSecureContext || !window.crypto?.subtle) throw new Error('Device-to-device transfer requires HTTPS. Open this site using its HTTPS address.');
+        const previous = draftAttempt.current;
+        const attempt = previous?.shopCode === shopCode && previous.paper === jobPaper && previous.layout === jobLayout && previous.entries.length === uploadFiles.length && previous.entries.every((entry, index) => entry.file === uploadFiles[index])
+          ? previous
+          : { shopCode, paper: jobPaper, layout: jobLayout, entries: uploadFiles.map(file => ({ file, requestKey: crypto.randomUUID() } as DraftAttempt)) };
+        draftAttempt.current = attempt;
         for (const entry of together ? [] : attempt.entries) {
           if (entry.pages !== undefined) continue;
           if (isPdfName(entry.file.name) || isPresentationName(entry.file.name)) {
@@ -488,18 +546,20 @@ export default function Home() {
         const details = attempt.entries.map(({ file, pages, requestKey }) => ({ name: file.name, size: file.size, pages, requestKey }));
         const opened = together || details.length === 1
           ? [await api<Job>(`shops/${shopCode}/jobs`, undefined, together
-              ? { sheetFiles: details.map(({ name, size }) => ({ name, size })), requestKey: details[0].requestKey, paper }
-              : { ...details[0], paper })]
-          : await api<Job[]>(`shops/${shopCode}/batch`, undefined, { files: details, paper });
+              ? { sheetFiles: details.map(({ name, size }) => ({ name, size })), requestKey: details[0].requestKey, paper: jobPaper }
+              : { ...details[0], paper: jobPaper })]
+          : await api<Job[]>(`shops/${shopCode}/batch`, undefined, { files: details, paper: jobPaper });
         draftAttempt.current = null;
-        if (opened.length === 1) setJob(opened[0]);
-        else {
+        if (opened.length === 1) {
+          setFiles(uploadFiles);
+          setJob(opened[0]);
+        } else {
           setBatch(opened);
-          setBatchFiles(new Map(opened.map((item, index) => [item.id, [files[index]]])));
+          setBatchFiles(new Map(opened.map((item, index) => [item.id, [uploadFiles[index]]])));
         }
         const [next] = opened;
         setColour(next.settings.colour);
-        setSides(next.settings.sides);
+        setSides(idCard ? 'single' : next.settings.sides);
         setRange('all');
         setCopies(1);
         setAllowEdit(false);
@@ -511,7 +571,8 @@ export default function Home() {
       }
     });
   }
-  const pageRange = combined || range.trim() === 'সব' ? 'all' : asciiDigits(range.trim());
+  const fixedSheet = combined || uploadKind === 'id';
+  const pageRange = fixedSheet || range.trim() === 'সব' ? 'all' : asciiDigits(range.trim());
   const estimatedPages = job?.pages ? pageNumbers(pageRange, job.pages).length : 0;
   const estimated = estimatedPages * copies * (colour === 'bw' ? shop?.bw || 0 : shop?.colour || 0);
   const batchPages = batch.reduce((sum, item) => sum + (item.pages || 0), 0);
@@ -547,7 +608,7 @@ export default function Home() {
   }
   function openAuth(mode: 'login' | 'register') {
     setGuideOpen(false);
-    setAuthMode(mode);
+    changeAuthMode(mode);
     switchRole('shop');
   }
   const saveProfile = (data: object) => void perform(async () => {
@@ -559,18 +620,25 @@ export default function Home() {
   });
   const counterSettings = (data: { open?: boolean; autoPrint?: boolean; autoPageLimit?: number; disconnect?: boolean }) => void perform(async () => {
     queueRevision.current++;
-    const next = await api<Profile>('profile/settings', undefined, data);
-    if (!next.open) { setJobs([]); seen.current.clear(); }
-    setOwned(next);
+    try {
+      const next = await api<Profile>('profile/settings', undefined, data);
+      if (!next.open) { setJobs([]); seen.current.clear(); }
+      if (data.disconnect) setPairingCode('');
+      setOwned(next);
+    } finally {
+      queueRevision.current++;
+    }
   });
   const connectPrinter = () => void perform(async () => {
     const pairing = await api<{ ticket: string; name: string }>('profile/station', undefined, {});
+    setPairingCode('');
     await pairStation(pairing);
     disconnectPrinter();
     applyProfile(await api<ProfileState>('profile'));
   });
   function changeBatchFile(item: Job, value?: File) {
     if (!value) return;
+    value = normalizePrintFile(value);
     const invalid = printFileError(value);
     if (invalid || value.name !== item.name || value.size !== item.size) {
       setError(invalid || 'Select the same document, or cancel this request to choose another file.');
@@ -622,18 +690,15 @@ export default function Home() {
     setDashboardView('queue');
     seen.current.clear();
   });
-  const showAccount = role === 'shop' && !identity?.email;
+  const showAccount = role === 'shop' && (!identity?.email || !!authLink);
   function closeGuide() {
-    const close = () => {
-      setGuideOpen(false);
-      guideButton.current?.focus();
-    };
-    if (firstGuide) {
-      void perform(async () => {
-        setIdentity(await account('printer-guide/seen'));
-        close();
-      });
-    } else close();
+    setGuideOpen(false);
+    setPairingCode('');
+    setError('');
+  }
+  function openGuide() {
+    setError('');
+    setGuideOpen(true);
   }
 
   return <>
@@ -653,8 +718,8 @@ export default function Home() {
         ))}
       </div>}
       <div className="account-actions">
-        {showPrinterSetup && <button className="text-button guide-toggle" type="button" ref={guideButton} aria-expanded={showGuide} aria-controls={showGuide ? "printer-setup" : undefined}
-          onClick={() => { if (showGuide) { guide.current?.focus(); guide.current?.scrollIntoView({ block: 'start' }); } else setGuideOpen(true); }}>
+        {showPrinterSetup && (!owned || dashboardView !== 'queue') && <button className="text-button guide-toggle" type="button" aria-expanded={showGuide} aria-controls={showGuide ? "printer-setup" : undefined}
+          onClick={openGuide}>
           <Printer size={16} /><span>{t('Printer setup')}</span>
         </button>}
         <div className="login-actions">
@@ -667,8 +732,27 @@ export default function Home() {
       </div>
     </header>
   <main className={role === 'shop' && owned ? 'dashboard-main' : ''}>
-    {showGuide && <PrinterGuide first={firstGuide} busy={busy} onClose={closeGuide} sectionRef={guide} />}
-    {(!showUpload || showGuide) && errorAlert}
+    {showGuide && <PrinterGuide busy={busy} onClose={closeGuide}>
+      {owned ? <div className="printer-pairing">
+        <p className="printer-state" data-online={owned.stationOnline && !!owned.printerSizes.length} role="status">
+          {t(owned.stationOnline && owned.printerSizes.length ? 'Connected' : 'Background printer offline')}
+        </p>
+        {pairingCode && <div className="pairing-code" role="status">
+          <strong>{pairingCode}</strong>
+          <p>{t('Enter this code in Scaprin Print within five minutes.')}</p>
+        </div>}
+        <div className="printer-controls">
+          <button className="primary" disabled={busy} onClick={() => void perform(async () => {
+            const { ticket } = await api<{ ticket: string }>('profile/station', undefined, { manual: true });
+            setPairingCode(ticket.toUpperCase().match(/.{4}/g)!.join('-'));
+          })}>{t('Generate pairing code')}</button>
+          <button className="secondary" disabled={busy || owned.stationOnline} onClick={connectPrinter}>{t('Connect')}</button>
+          {owned.stationPaired && <button className="secondary" disabled={busy} onClick={() => counterSettings({ disconnect: true })}>{t('Disconnect printer')}</button>}
+        </div>
+      </div> : <p className="muted">{t('Create a print counter to generate a pairing code.')}</p>}
+      {errorAlert}
+    </PrinterGuide>}
+    {!showUpload && !showGuide && errorAlert}
     <div id="customer-panel" role="tabpanel" aria-label={t("Customer")} hidden={role !== 'customer'}>
     {role === 'customer' && <div className={shop ? 'customer-layout connected' : 'customer-layout'}>{!shop && <section className="intro"><h1>{t("Scan to Print")}</h1><p>{t("Skip the cables, messages and crowded counter. Send your document straight to your print shop.")}</p><div className="intro-steps">{[['01', 'Scan the shop QR'], ['02', 'Choose how to print'], ['03', 'Collect when it’s ready']].map(([n, title]) => <div key={n}><span>{digits(n)}</span>{t(title)}<Check size={15} /></div>)}</div><div className="privacy-blurb"><ShieldCheck size={25} /><p><strong>{t("Your document. Your permission.")}</strong><span>{t("The app’s download button stays disabled unless you allow editing. Files are transferred directly to the shop. PowerPoint uses temporary PDF conversion.")}</span></p></div></section>}
     <section className="customer-card">
@@ -702,6 +786,43 @@ export default function Home() {
         <span>{t('Black & white')} <strong>{t('{price} / printed page', { price: money(shop.bw, language) })}</strong></span>
         <span>{t('Colour')} <strong>{t('{price} / printed page', { price: money(shop.colour, language) })}</strong></span>
       </div>
+      <fieldset className="upload-kind" disabled={busy}>
+        <legend>{t('What are you printing?')}</legend>
+        <div className="segmented">
+          <button type="button" aria-pressed={uploadKind === 'documents'} onClick={() => setUploadKind('documents')}>{t('Documents')}</button>
+          <button type="button" aria-pressed={uploadKind === 'id'} onClick={() => setUploadKind('id')}>{t('ID card')}</button>
+        </div>
+      </fieldset>
+      {uploadKind === 'id' ? <div className="id-upload">
+        <p className="muted">{t('Both sides print together on one side of an A4 sheet.')}</p>
+        {(['front', 'back'] as const).map(side => {
+          const file = idSides[side];
+          return <div key={side} className="id-side">
+            <label>{t(side === 'front' ? 'Front side' : 'Back side')}
+              <input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" disabled={busy} onChange={event => {
+                const raw = event.currentTarget.files?.[0];
+                const selected: File | undefined = raw && normalizePrintFile(raw);
+                if (!selected) return;
+                const invalid = printFileError(selected);
+                if (invalid) { setError(invalid); event.currentTarget.value = ''; return; }
+                setIdSides(old => ({ ...old, [side]: selected }));
+                setError('');
+              }} />
+            </label>
+            {file && <button type="button" className="secondary" disabled={busy} onClick={() => setImageEdit({ file, target: side })}>
+              {t(side === 'front' ? 'Crop front' : 'Crop back')}
+            </button>}
+          </div>;
+        })}
+      </div> : <>
+      <input ref={scanInput} type="file" hidden accept="image/*" capture="environment" onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (file) setImageEdit({ file, target: 'scan' });
+      }} />
+      <button type="button" className="secondary full" disabled={busy || files.length >= 8} onClick={() => scanInput.current?.click()}>
+        <Camera size={17} /> {t('Scan document')}
+      </button>
       <input ref={input} className="hidden-input" type="file" multiple accept={printFileTypes} aria-label={t("Choose print file")} disabled={busy}
         onChange={e => { chooseFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
       <button className={`upload-zone ${files.length ? 'has-file' : ''}`} disabled={busy} onClick={() => input.current?.click()}
@@ -718,8 +839,9 @@ export default function Home() {
       <label className="paper-picker">{t('Paper size')}<select value={paper} disabled={busy} onChange={event => setPaper(event.target.value)}>
         {paperSizes.map(size => <option key={size} value={size}>{size}{shop.paperSizes.includes(size) ? '' : ` · ${t('Unavailable')}`}</option>)}
       </select></label>
-      {!shop.paperSizes.includes(paper) && <p className="field-error" role="status">{t('This size printer is not available.')} <button className="text-button" onClick={() => void perform(async () => { await connectToShop(shop.code); })}>{t('Check again')}</button></p>}
-      {files.length > 1 && <fieldset disabled={busy} className="upload-layout">
+      </>}
+      {!shop.paperSizes.includes(uploadKind === 'id' ? 'A4' : paper) && <p className="field-error" role="status">{t('This size printer is not available.')} <button className="text-button" onClick={() => void perform(async () => { await connectToShop(shop.code); })}>{t('Check again')}</button></p>}
+      {uploadKind === 'documents' && files.length > 1 && <fieldset disabled={busy} className="upload-layout">
         <legend>{t('How should the files be printed?')}</legend>
         <div className="segmented">
           <button type="button" aria-pressed={layout === 'separate'} onClick={() => setLayout('separate')}>{t('Print separately')}</button>
@@ -731,7 +853,7 @@ export default function Home() {
         ? 'Keep your tab open until the shop receives your files. Word and PowerPoint use temporary PDF conversion for this layout.'
         : 'Keep your tab open until the shop receives your files. PowerPoint uses temporary PDF conversion.')}</p></div>
       {!showGuide && errorAlert}
-      <button className="primary full" disabled={!files.length || busy || !shop.open || !shop.paperSizes.includes(paper)} onClick={() => void openPrintSettings()}>
+      <button className="primary full" disabled={busy || !shop.open || (uploadKind === 'id' ? !idSides.front || !idSides.back || !shop.paperSizes.includes('A4') : !files.length || !shop.paperSizes.includes(paper))} onClick={() => void openPrintSettings()}>
         <span aria-live="polite">{uploadPhase === 'checking' ? t("Checking pages on your device…") : uploadPhase === 'opening' ? t("Opening print settings…") : t("Continue")}</span>
         <ArrowRight size={17} />
       </button>
@@ -782,12 +904,12 @@ export default function Home() {
         <button aria-pressed={colour === 'bw'} onClick={() => setColour('bw')}>{t("Black & white")}</button>
         <button aria-pressed={colour === 'colour'} onClick={() => setColour('colour')}>{t("Colour")}</button>
       </div></fieldset>
-      {!combined && <fieldset><legend>{t("Sides")}</legend><div className="segmented">
+      {!fixedSheet && <fieldset><legend>{t("Sides")}</legend><div className="segmented">
         <button aria-pressed={sides === 'single'} onClick={() => setSides('single')}>{t("Single sided")}</button>
         <button aria-pressed={sides === 'double'} onClick={() => setSides('double')}>{t("Double sided")}</button>
       </div></fieldset>}
-      <div className={combined ? 'batch-copies' : 'settings-row'}>
-        {!combined && <label>{t("Pages")}<input aria-label={t("Page range")} value={pageRange === 'all' ? (language === 'bn' ? 'সব' : 'all') : range} placeholder={t("all or 1-3, 5")} onChange={e => setRange(e.target.value)} /></label>}
+      <div className={fixedSheet ? 'batch-copies' : 'settings-row'}>
+        {!fixedSheet && <label>{t("Pages")}<input aria-label={t("Page range")} value={pageRange === 'all' ? (language === 'bn' ? 'সব' : 'all') : range} placeholder={t("all or 1-3, 5")} onChange={e => setRange(e.target.value)} /></label>}
         <label>{t("Copies")}<input aria-label={t("Copies")} type="number" min="1" max="20" value={copies} onChange={e => setCopies(Number(e.target.value))} /></label>
       </div>
       {job.pages !== null && !estimatedPages && <p className="field-error">{t("Use “all” or a valid range, for example 1-3, 5.")}</p>}
@@ -795,7 +917,7 @@ export default function Home() {
       <div className="cost-row"><span>{t("Estimated cost")}<small>{t('{price} / printed page', { price: money(colour === 'bw' ? shop.bw : shop.colour, language) })}</small></span><strong>{job.pages === null ? '—' : money(estimated, language)}</strong></div>
       <button className="primary full" disabled={busy || !job.received || !estimatedPages || !Number.isInteger(copies) || copies < 1 || copies > 20 || copies * estimatedPages > 200}
         onClick={() => void perform(async () => {
-          updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides: combined ? 'single' : sides, range: pageRange, copies, allowEdit }));
+          updateJob(await api<Job>(`jobs/${job.id}/submit`, job.token, { colour, sides: fixedSheet ? 'single' : sides, range: pageRange, copies, allowEdit }));
         })}>{t("Send to shop")} <ArrowRight size={17} /></button>
       <div className="customer-file-actions">
         <button className="text-button" disabled={busy} onClick={() => void changeCustomerFile(job, true)}><ChevronLeft size={15} />{t('Back to upload')}</button>
@@ -809,7 +931,7 @@ export default function Home() {
     })} />}
     </div>
     <div id="shop-panel" role="tabpanel" aria-label={t("Shop dashboard")} hidden={role !== 'shop'}>
-    {role === 'shop' && (showAccount ? <div className="setup-wrap"><AccountForm account={identity} mode={authMode} setMode={setAuthMode} busy={busy} submit={(mode, data) => void perform(() => authenticate(mode, data))} /></div>
+    {role === 'shop' && (showAccount ? <div className="setup-wrap"><AccountForm account={identity} mode={authMode} setMode={changeAuthMode} busy={busy} message={authMessage} submit={(mode, data) => void perform(() => authenticate(mode, data))} /></div>
     : officeInvite ? <div className="setup-wrap"><section className="setup-card"><h1>{t("Join your office")}</h1><p>{t('Accept the invitation as {email} to send requests to the office printer.', { email: identity?.email ?? '' })}</p><button className="primary full" disabled={busy} onClick={() => void perform(async () => {
       const office = await api<Shop>('office/join', undefined, { invite: officeInvite });
       resetCustomer(true);
@@ -836,15 +958,15 @@ export default function Home() {
     </div> : dashboardView === 'reports' ? <PrintReports key={owned.code} /> : <div className="dashboard-grid"><aside className="queue-panel"><div className="queue-heading"><h2>{t("Print requests")}</h2><span>{t('{count} new', { count: pending })}</span></div><div className="queue-list">{visibleJobs.length ? [...visibleJobs].reverse().map(item => <button className={`queue-item ${picked?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => setSelected(item.id)}><div><strong>{t("Serial number {code}", { code: item.code })}</strong><span className={`status-dot ${item.status}`} /></div><p>{t("{count} pages", { count: item.pages ?? 0 })} · {item.settings.colour === 'bw' ? t('B&W') : t("Colour")} · {digits(item.settings.copies)}×</p><span className={`status-label ${item.status}`}>{t(labels[item.status])}</span></button>) : <div className="empty-queue"><Printer size={29} /><strong>{t("All quiet at the counter.")}</strong><p>{t("New requests appear here automatically.")}</p></div>}</div><ShopQR code={owned.code} name={owned.name} link={invite} /></aside><section className="workspace">
       <section className="printer-panel">
         <h2><Printer size={18} /> {t("Shop printer")}</h2>
-        <p className="printer-state" data-online={owned.stationOnline && !!owned.printerSizes.length || !!printer} role="status">
-          {t(owned.stationOnline && owned.printerSizes.length || printer ? 'Connected' : 'Offline')}
-        </p>
-        {owned.stationPaired && !!owned.printerSizes.length && <p className="muted">{t('Available paper sizes')} · {owned.printerSizes.join(', ')}</p>}
-        {printer && !owned.stationPaired && <p className="muted">{printer}</p>}
-        <div className="printer-controls">
-          <a className="secondary" href={printerDownload} download>{t('Download Scaprin Print for Windows')}</a>
-          {(!owned.stationPaired || !owned.stationOnline) && <button className="primary" disabled={busy} onClick={connectPrinter}>{t('Connect')}</button>}
-          {owned.stationPaired && <button className="text-button" disabled={busy} onClick={() => counterSettings({ disconnect: true })}>{t('Disconnect printer')}</button>}
+        <div className="printer-summary">
+          <div>
+            <p className="printer-state" data-online={owned.stationOnline && !!owned.printerSizes.length} role="status">
+              {t(owned.stationOnline && owned.printerSizes.length ? 'Connected' : printer ? 'Local printing only' : 'Background printer offline')}
+            </p>
+            {owned.stationOnline && !!owned.printerSizes.length && <p className="muted">{t('Available paper sizes')} · {owned.printerSizes.join(', ')}</p>}
+            {printer && !owned.stationPaired && <p className="muted">{printer}</p>}
+          </div>
+          <button className="secondary" type="button" onClick={openGuide}>{t('Printer setup')}</button>
         </div>
         <form className="auto-print-settings" onSubmit={event => { event.preventDefault(); counterSettings({ autoPrint: true, autoPageLimit: pageLimit }); }}>
           <h3>{t('Automatic printing')}</h3>
@@ -852,7 +974,8 @@ export default function Home() {
           {owned.autoPrint
             ? <><p>{t('{count} pages per hour without approval', { count: owned.autoPageLimit })}</p><button className="secondary" type="button" disabled={busy} onClick={() => counterSettings({ autoPrint: false })}>{t('Turn off automatic printing')}</button></>
             : <><label>{t('Pages per hour without approval')}<input type="number" min="1" max="10" required value={pageLimit} onChange={event => setPageLimit(Number(event.target.value))} /></label>
-              <button className="secondary" disabled={busy || !owned.open || !owned.stationOnline || !owned.printerSizes.length}>{t('Enable automatic printing')}</button></>}
+              <button className="secondary" disabled={busy || !automaticReady}>{t('Enable automatic printing')}</button>
+              {!automaticReady && <p className="muted" role="status">{t(!owned.open ? 'Open the counter to enable automatic printing.' : 'Pair Scaprin Print and assign an available printer in Printer setup.')}</p>}</>}
         </form>
       </section>
       {printStatus && <p className="print-status" role="status">{t(printStatus)}</p>}
@@ -871,6 +994,14 @@ export default function Home() {
       {picked.canRetryPrint && <button className="secondary full" disabled={busy || !picked.received || (owned.stationPaired ? !owned.paperSizes.includes(picked.paper) : !printer || !localDocument(picked.id))} onClick={() => void shopAction(picked, 'retry')}>{t("Print again")}</button>}
     </>}<p className="fine-print"><ShieldCheck size={15} /> {t("The download button follows the customer’s permission. Delete saved copies after printing.")}</p></div></div></div> : picked ? <p className="soft-note closed-request"><strong>{t("Serial number {code}", { code: picked.code })}</strong> · {t(labels[picked.status])}</p> : null}</section></div>}</>)}
     </div>
+    {showUpload && imageEdit && <ImageEditor file={imageEdit.file} scan={imageEdit.target === 'scan'} onClose={() => setImageEdit(null)} onSave={edited => {
+      if (imageEdit.target === 'scan') chooseFiles([edited]);
+      else {
+        const side = imageEdit.target;
+        setIdSides(old => ({ ...old, [side]: edited }));
+      }
+      setImageEdit(null);
+    }} />}
   </main><footer><span className="footer-brand">{brandName}</span><span>{t("Scan to Print")}</span><span><LockKeyhole size={12} /> {t("Your permission is part of the process.")}</span></footer>{scanner && <QrScanner
     onClose={() => { setScanner(false); scanButton.current?.focus(); }}
     onEnterCode={() => { setScanner(false); codeInput.current?.focus(); }}

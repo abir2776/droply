@@ -38,6 +38,14 @@ Function .onInit
 FunctionEnd
 
 Section "Scaprin Print"
+  nsExec::ExecToStack `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (Get-Process -Name 'Scaprin Print' -ErrorAction SilentlyContinue) { exit 2 }"`
+  Pop $0
+  Pop $1
+  ${If} $0 == "2"
+    MessageBox MB_ICONEXCLAMATION "Quit Scaprin Print from the Windows system tray, then run this installer again."
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   SetOutPath "${AppDir}"
   IfFileExists "${AppDir}\.installed" installed
   File /r "${SOURCE}/*"

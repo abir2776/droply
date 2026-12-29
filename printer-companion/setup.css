@@ -1,17 +1,23 @@
-body { margin: 0; background: #f7f7f0; color: #23332b; font: 16px system-ui, sans-serif; }
-main { margin: 28px; }
-h1 { margin: 0 0 12px; font-size: 30px; }
-p { line-height: 1.5; }
-form { background: white; padding: 17px; border-radius: 10px; border: 1px solid #dfe4d9; }
-label { display: block; font-weight: 650; margin-bottom: 7px; }
-select { width: 100%; margin-bottom: 13px; padding: 9px; }
-button { background: #315e45; color: white; border: 0; border-radius: 8px; padding: 9px 13px; font: inherit; }
-button:disabled { opacity: .55; }
-.actions { display: flex; gap: 9px; }
-#status { min-height: 24px; }
-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-header select { width: auto; margin: 0; font: inherit; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #f7f7f0; color: #23332b; font: 15px system-ui, sans-serif; }
+main { max-width: 660px; margin: auto; padding: clamp(14px, 5vw, 28px); display: grid; gap: 16px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 26px; }
+h2 { font-size: 17px; }
+p, label { line-height: 1.5; }
+form { background: white; padding: 16px; border-radius: 12px; border: 1px solid #dfe4d9; display: grid; gap: 14px; }
+label { font-weight: 600; }
+input, select, button { font: inherit; min-height: 42px; min-width: 0; border: 1px solid #ccd8cb; border-radius: 8px; padding: 8px 12px; }
+input, select { color: inherit; background: white; }
+button { background: #315e45; color: white; border-color: #315e45; cursor: pointer; }
+button:disabled { opacity: .55; cursor: wait; }
+#refresh { color: #315e45; background: white; border-color: #ccd8cb; }
+.actions, .pair-fields, header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.pair-fields input { flex: 1 1 160px; }
+header { justify-content: space-between; }
+#status { color: #315e45; }
+#status:empty { display: none; }
+:focus-visible { outline: 2px solid #557c47; outline-offset: 3px; }
 :lang(bn) { font-family: "Nirmala UI", "Noto Sans Bengali", Vrinda, system-ui, sans-serif; }
 #assignments { display: grid; gap: 10px; }
-#assignments label { display: grid; grid-template-columns: 70px minmax(0, 1fr); align-items: center; gap: 10px; margin: 0; }
-#assignments select { margin: 0; width: 100%; }
+#assignments label { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: center; gap: 10px; }

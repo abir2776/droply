@@ -186,11 +186,15 @@ async function pairStation({ ticket, name }) {
     buttons: ['Connect', 'Cancel'], defaultId: 1, cancelId: 1,
   });
   if (answer.response !== 0) throw new Error('The Windows app did not approve the connection.');
+  await redeemStation(ticket);
+}
+
+async function redeemStation(ticket) {
   const response = await fetch(`${origin}/api/print/station/pair`, {
     method: 'POST', headers: { Authorization: `Bearer ${ticket}` }, signal: AbortSignal.timeout(10000),
   });
   const data = await response.json();
-  if (!response.ok || !/^[a-f0-9]{64}$/.test(data.key)) throw new Error(data.error || 'Select Connect again.');
+  if (!response.ok || !/^[a-f0-9]{64}$/.test(data.key)) throw new Error(data.error || 'Generate a new pairing code in Printer setup.');
   await updateSettings({ stationKey: data.key });
   void openStation().catch(() => {});
 }
@@ -239,7 +243,9 @@ async function start() {
 
   setupWindow = new BrowserWindow({
     width: 550,
-    height: 610,
+    height: 720,
+    minWidth: 380,
+    minHeight: 480,
     show: !process.argv.includes('--background'),
     autoHideMenuBar: true,
     webPreferences: { ...secureWebPreferences, preload: path.join(__dirname, 'preload.cjs') },
@@ -267,6 +273,14 @@ async function start() {
     const entries = Object.entries(assignments);
     if (entries.some(([size, name]) => !paperSizes.includes(size) || !installed.has(name))) throw new Error('Choose an installed physical printer.');
     await updateSettings({ printers: Object.fromEntries(entries) });
+  });
+
+  ipcMain.handle('setup:pair', async (event, value) => {
+    fromSetupWindow(event);
+    const ticket = typeof value === 'string' ? value.toLowerCase().replace(/[\s-]/g, '') : '';
+    if (!/^[a-f0-9]{12}$/.test(ticket)) throw new Error('Enter the pairing code shown in Printer setup.');
+    if (!(await availablePaperSizes()).length) throw new Error('Save an available printer assignment before connecting.');
+    await redeemStation(ticket);
   });
 
   ipcMain.handle('station:key', event => {

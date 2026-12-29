@@ -1,11 +1,16 @@
+import re
 import secrets
+import smtplib
 from urllib.parse import urlencode
 
 import requests
 from django.conf import settings
 from django.contrib.auth import authenticate, get_user_model, login, logout
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import default_token_generator
+from django.core import signing
 from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.http import HttpResponseRedirect
@@ -42,31 +47,76 @@ def dismiss_printer_guide(request):
     return account_state(request)
 
 
-def credentials(request):
-    data = payload(request)
-    if not isinstance(data.get("email"), str) or not isinstance(data.get("password"), str):
-        raise ApiError(400, "Enter your email and password.")
-    email, password = data["email"].strip().lower(), data["password"]
-    if len(email) > 150 or len(password) > 128:
-        raise ApiError(400, "Check your email and password length.")
+def email_address(data):
+    email = data.get("email")
+    if not isinstance(email, str) or len(email) > 150:
+        raise ApiError(400, "Enter a valid email address.")
+    email = email.strip().lower()
     try:
         validate_email(email)
     except ValidationError:
         raise ApiError(400, "Enter a valid email address.") from None
-    return email, password
+    return email
+
+
+def password_value(data):
+    password = data.get("password")
+    if not isinstance(password, str) or not 1 <= len(password) <= 128:
+        raise ApiError(400, "Check your password length.")
+    return password
+
+
+def set_password(user, password):
+    try:
+        validate_password(password, user)
+    except ValidationError as error:
+        raise ApiError(400, " ".join(error.messages)) from None
+    user.set_password(password)
+
+
+def send_account_link(email, action, token, subject):
+    if not settings.ACCOUNT_EMAIL_ENABLED:
+        raise ApiError(503, "Account email is temporarily unavailable.")
+    url = settings.PUBLIC_ORIGIN + "/#" + urlencode({"action": action, "token": token})
+    try:
+        if not send_mail(subject, f"{subject}\n\n{url}\n\nIf you did not request this email, you can ignore it.",
+                         settings.DEFAULT_FROM_EMAIL, [email]):
+            raise OSError("No email was delivered.")
+    except (OSError, smtplib.SMTPException):
+        raise ApiError(503, "Email could not be sent. Try again shortly.") from None
 
 
 @api("POST")
 def register(request):
     limit(request, "register", 15)
-    email, password = credentials(request)
-    user = User(username=email, email=email)
+    data = payload(request)
+    email = email_address(data)
+    names = [data.get("firstName"), data.get("lastName")]
+    if any(not isinstance(name, str) or not 1 <= len(name.strip()) <= 150 or re.search(r"[\x00-\x1f\ud800-\udfff]", name) for name in names):
+        raise ApiError(400, "Enter your first and last names.")
+    if User.objects.filter(username=email).exists():
+        raise ApiError(409, "An account already uses this email. Log in to continue.")
+    token = signing.dumps([email, *(name.strip() for name in names)], salt="scaprin.register", compress=True)
+    send_account_link(email, "verify", token, "Verify your Scaprin email")
+    return account_state(request)
+
+
+@api("POST")
+def verify_email(request):
+    limit(request, "verify-email", 20)
+    data = payload(request)
+    token = data.get("token")
+    if not isinstance(token, str):
+        raise ApiError(400, "Open the link from your verification email.")
     try:
-        validate_password(password, user)
-        user.set_password(password)
-        user.save(force_insert=True)
-    except ValidationError as error:
-        raise ApiError(400, " ".join(error.messages)) from None
+        email, first, last = signing.loads(token, salt="scaprin.register", max_age=3600)
+    except signing.BadSignature:
+        raise ApiError(400, "This verification link expired or is invalid. Register again.") from None
+    user = User(username=email, email=email, first_name=first, last_name=last)
+    set_password(user, password_value(data))
+    try:
+        with transaction.atomic():
+            user.save(force_insert=True)
     except IntegrityError:
         raise ApiError(409, "An account already uses this email. Log in to continue.") from None
     login(request, user)
@@ -74,9 +124,40 @@ def register(request):
 
 
 @api("POST")
+def forgot_password(request):
+    limit(request, "forgot-password", 8)
+    email = email_address(payload(request))
+    if not settings.ACCOUNT_EMAIL_ENABLED:
+        raise ApiError(503, "Account email is temporarily unavailable.")
+    user = User.objects.filter(username=email, email=email, is_active=True).first()
+    if user and user.has_usable_password():
+        token = default_token_generator.make_token(user)
+        send_account_link(email, "reset", f"{user.pk}:{token}", "Reset your Scaprin password")
+    return account_state(request)
+
+
+@api("POST")
+@transaction.atomic
+def reset_password(request):
+    limit(request, "reset-password", 15)
+    data = payload(request)
+    value = data.get("token")
+    user_id, _, token = value.partition(":") if isinstance(value, str) else ("", "", "")
+    user = User.objects.select_for_update().filter(pk=int(user_id), is_active=True).first() if (
+        user_id.isascii() and user_id.isdecimal() and len(user_id) <= 10
+    ) else None
+    if not user or not user.has_usable_password() or not default_token_generator.check_token(user, token):
+        raise ApiError(400, "This password reset link expired or is invalid. Request a new link.")
+    set_password(user, password_value(data))
+    user.save(update_fields=["password"])
+    return account_state(request)
+
+
+@api("POST")
 def sign_in(request):
     limit(request, "login", 20)
-    email, password = credentials(request)
+    data = payload(request)
+    email, password = email_address(data), password_value(data)
     user = authenticate(request, username=email, password=password)
     if user is None:
         raise ApiError(401, "The email or password is incorrect.")

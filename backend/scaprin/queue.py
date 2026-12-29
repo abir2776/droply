@@ -258,9 +258,10 @@ def start_station(request):
     if counter is None:
         raise ApiError(404, "Create your shop or office profile first.")
     limit(request, "pair-station", 15)
-    ticket = secrets.token_hex(32)
-    counter.pairing_digest = station_digest(ticket)
-    counter.pairing_expires = timezone.now() + timedelta(minutes=2)
+    manual = payload(request).get("manual") is True
+    ticket = secrets.token_hex(6 if manual else 32)
+    counter.pairing_digest = sha256(ticket.encode()).hexdigest()
+    counter.pairing_expires = timezone.now() + timedelta(minutes=5 if manual else 2)
     counter.save(update_fields=["pairing_digest", "pairing_expires"])
     return {"ticket": ticket, "name": counter.name}
 
@@ -270,7 +271,8 @@ def start_station(request):
 @transaction.atomic
 def pair_station(request):
     limit(request, "redeem-station", 20)
-    digest = station_digest(bearer(request))
+    ticket = bearer(request)
+    digest = sha256(ticket.encode()).hexdigest() if re.fullmatch(r"(?:[a-f0-9]{12}|[a-f0-9]{64})", ticket) else None
     counter = Counter.objects.select_for_update().filter(pairing_digest=digest, pairing_expires__gt=timezone.now()).first() if digest else None
     if counter is None:
         raise ApiError(403, "The printer connection expired. Select Connect again.")
@@ -283,6 +285,7 @@ def pair_station(request):
     return {"key": key}
 
 
+@csrf_exempt
 @api("GET", "POST")
 def station_queue(request):
     digest = station_digest(bearer(request))
